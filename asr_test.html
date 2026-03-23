@@ -3,178 +3,236 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>火山引擎ASR大模型测试（美化版）</title>
+    <title>智能语音助手（微信风格）</title>
     <style>
-        * { 
-            margin: 0; 
-            padding: 0; 
+        * {
+            margin: 0;
+            padding: 0;
             box-sizing: border-box;
             font-family: "微软雅黑", "PingFang SC", sans-serif;
         }
         body {
-            max-width: 900px;
-            margin: 40px auto;
-            padding: 0 20px;
-            background-color: #f8f9fa;
+            max-width: 600px;
+            margin: 0 auto;
+            background-color: #f0f0f0;
+            min-height: 100vh;
         }
-        .title {
-            font-size: 28px;
-            font-weight: 600;
-            text-align: center;
-            color: #2c3e50;
-            margin-bottom: 30px;
+        .chat-container {
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
         }
-        .tips {
-            color: #e74c3c;
-            font-size: 14px;
-            text-align: center;
-            margin-bottom: 30px;
-            padding: 10px;
-            background-color: #ffebee;
-            border-radius: 8px;
-        }
-        .btn-container {
-            text-align: center;
-            margin-bottom: 30px;
-        }
-        #voiceBtn {
-            padding: 18px 40px;
-            font-size: 20px;
-            cursor: pointer;
-            border: none;
-            border-radius: 30px;
-            background-color: #3498db;
+        .chat-header {
+            background-color: #128c7e;
             color: white;
-            transition: all 0.3s ease;
-            box-shadow: 0 4px 6px rgba(52, 152, 219, 0.2);
-        }
-        #voiceBtn.recording {
-            background-color: #e74c3c;
-            box-shadow: 0 4px 6px rgba(231, 76, 60, 0.2);
-        }
-        #voiceBtn:hover {
-            transform: translateY(-2px);
-        }
-        #voiceBtn:active {
-            transform: translateY(0);
-        }
-        .result-card {
-            background-color: white;
-            border-radius: 12px;
-            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
-            padding: 25px;
-            margin-top: 20px;
-        }
-        .result-title {
+            padding: 15px;
+            text-align: center;
             font-size: 18px;
             font-weight: 600;
-            color: #2c3e50;
-            margin-bottom: 20px;
-            padding-bottom: 10px;
-            border-bottom: 1px solid #eee;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
         }
-        .result-item {
-            margin-bottom: 15px;
+        .chat-body {
+            flex: 1;
+            padding: 20px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+        }
+        .message {
+            max-width: 70%;
+            padding: 12px 16px;
+            border-radius: 18px;
+            word-wrap: break-word;
+            line-height: 1.4;
+        }
+        .message-user {
+            align-self: flex-end;
+            background-color: #dcf8c6;
+            border-bottom-right-radius: 4px;
+        }
+        .message-bot {
+            align-self: flex-start;
+            background-color: white;
+            border-bottom-left-radius: 4px;
+        }
+        .message-system {
+            align-self: center;
+            background-color: rgba(0,0,0,0.05);
+            font-size: 12px;
+            color: #666;
+            padding: 4px 12px;
+            border-radius: 10px;
+            max-width: 80%;
+        }
+        .chat-input {
+            background-color: white;
+            padding: 10px;
+            border-top: 1px solid #e0e0e0;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .input-container {
+            flex: 1;
+            position: relative;
+        }
+        .text-input {
+            width: 100%;
+            border: 1px solid #e0e0e0;
+            border-radius: 20px;
+            padding: 8px 40px 8px 16px;
             font-size: 16px;
-            line-height: 1.8;
+            outline: none;
+            resize: none;
+            min-height: 40px;
+            max-height: 120px;
         }
-        .result-label {
-            display: inline-block;
-            width: 100px;
-            font-weight: 600;
-            color: #34495e;
-        }
-        .result-value {
-            color: #2c3e50;
-        }
-        .success-value {
-            color: #27ae60;
-            font-weight: 600;
-        }
-        .error-value {
-            color: #e74c3c;
-            font-weight: 600;
-        }
-        .text-result {
-            font-size: 22px;
-            font-weight: 600;
-            color: #2c3e50;
-            padding: 15px;
-            background-color: #f1f9f6;
-            border-radius: 8px;
-            margin: 10px 0;
-            text-align: center;
-        }
-        .collapse-section {
-            margin-top: 20px;
-            border-top: 1px dashed #ddd;
-            padding-top: 20px;
-        }
-        .collapse-btn {
-            font-size: 14px;
-            color: #3498db;
-            cursor: pointer;
+        .voice-toggle {
+            position: absolute;
+            right: 8px;
+            top: 50%;
+            transform: translateY(-50%);
             background: none;
             border: none;
-            padding: 5px 0;
+            font-size: 20px;
+            cursor: pointer;
+            color: #128c7e;
         }
-        .collapse-content {
-            margin-top: 10px;
-            padding: 15px;
-            background-color: #f9f9f9;
-            border-radius: 8px;
-            font-size: 14px;
-            color: #666;
+        .voice-input {
             display: none;
-            white-space: pre-wrap;
+            width: 100%;
+            border: 1px solid #e0e0e0;
+            border-radius: 20px;
+            padding: 15px;
+            text-align: center;
+            background-color: #f8f9fa;
+        }
+        .voice-btn {
+            padding: 12px 30px;
+            font-size: 16px;
+            cursor: pointer;
+            border: none;
+            border-radius: 25px;
+            background-color: #128c7e;
+            color: white;
+            transition: all 0.3s ease;
+        }
+        .voice-btn.recording {
+            background-color: #e74c3c;
+        }
+        .action-buttons {
+            display: none;
+            gap: 10px;
+            margin-top: 10px;
+        }
+        .action-btn {
+            padding: 8px 16px;
+            border: none;
+            border-radius: 15px;
+            font-size: 14px;
+            cursor: pointer;
+        }
+        .cancel-btn {
+            background-color: #e0e0e0;
+            color: #333;
+        }
+        .send-btn {
+            background-color: #128c7e;
+            color: white;
+        }
+        .recognize-result {
+            margin-top: 10px;
+            padding: 10px;
+            background-color: #f8f9fa;
+            border-radius: 10px;
+            font-size: 14px;
+            min-height: 40px;
+        }
+        .loading {
+            display: inline-block;
+            width: 16px;
+            height: 16px;
+            border: 2px solid #f3f3f3;
+            border-top: 2px solid #128c7e;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
         }
     </style>
 </head>
 <body>
-    <div class="title">火山引擎ASR大模型语音识别测试</div>
-    <div class="tips">⚠️ 已开启CORS插件 | 已允许麦克风权限</div>
-    
-    <div class="btn-container">
-        <button id="voiceBtn">🎙️ 按住说话</button>
-    </div>
-    
-    <div class="result-card" id="resultCard">
-        <div class="result-title">识别结果</div>
-        <div id="resultContent">
-            <div class="result-item">
-                <span class="result-label">状态：</span>
-                <span class="result-value">等待语音输入...</span>
-            </div>
-            <div class="result-item">
-                <span class="result-label">提示：</span>
-                <span class="result-value">按住按钮说一句话（如：我要采购100支黑色中性笔），松开后自动识别</span>
-            </div>
+    <div class="chat-container">
+        <div class="chat-header">智能语音助手</div>
+        
+        <div class="chat-body" id="chatBody">
+            <div class="message message-system">开始对话吧！按住麦克风按钮说话</div>
         </div>
         
-        <div class="collapse-section">
-            <button class="collapse-btn" id="collapseBtn">📋 查看详细日志（点击展开/收起）</button>
-            <div class="collapse-content" id="collapseContent"></div>
+        <div class="chat-input">
+            <div class="input-container">
+                <textarea class="text-input" id="textInput" placeholder="输入消息..."></textarea>
+                <button class="voice-toggle" id="voiceToggle">🎤</button>
+                
+                <div class="voice-input" id="voiceInput">
+                    <button class="voice-btn" id="voiceBtn">🎙️ 按住说话</button>
+                    <div class="recognize-result" id="recognizeResult"></div>
+                    <div class="action-buttons" id="actionButtons">
+                        <button class="action-btn cancel-btn" id="cancelBtn">取消</button>
+                        <button class="action-btn send-btn" id="sendBtn">发送</button>
+                    </div>
+                </div>
+            </div>
         </div>
     </div>
 
     <script>
-        // 火山引擎密钥配置
-        const VOLC_APP_ID = "8333923044";
-        const VOLC_ACCESS_TOKEN = "PqYSsod760T6xMOv4snKm8OrclT7YywO";
+        // 配置信息
+        const CONFIG = {
+            // 火山引擎ASR配置
+            volcAppId: "8333923044",
+            volcAccessToken: "PqYSsod760T6xMOv4snKm8OrclT7YywO",
+            // 智能体API配置
+            agentApiUrl: "https://deop.ai-indeed.com/frameWorkPortal/agent/openAPI/v1/bknuAdFIjpxUyhrE/chat-messages",
+            agentAppKey: "0fad2747dbf044c2a2b54ccbf905de6c",
+            agentAppSecret: "n8we15ej4nrfh9wxxri4chnsjycmr3"
+        };
 
         // DOM元素
+        const chatBody = document.getElementById("chatBody");
+        const textInput = document.getElementById("textInput");
+        const voiceToggle = document.getElementById("voiceToggle");
+        const voiceInput = document.getElementById("voiceInput");
         const voiceBtn = document.getElementById("voiceBtn");
-        const resultContent = document.getElementById("resultContent");
-        const collapseContent = document.getElementById("collapseContent");
-        const collapseBtn = document.getElementById("collapseBtn");
+        const recognizeResult = document.getElementById("recognizeResult");
+        const actionButtons = document.getElementById("actionButtons");
+        const cancelBtn = document.getElementById("cancelBtn");
+        const sendBtn = document.getElementById("sendBtn");
+
+        // 状态变量
         let mediaRecorder;
         let audioChunks = [];
         let isRecording = false;
+        let currentRecognizeText = "";
+        let isVoiceMode = false;
+        let currentConversationId = ""; // 存储对话ID
 
-        // 折叠/展开日志
-        collapseBtn.addEventListener("click", () => {
-            const content = document.getElementById("collapseContent");
-            content.style.display = content.style.display === "none" ? "block" : "none";
+        // 切换语音/文本输入模式
+        voiceToggle.addEventListener("click", () => {
+            isVoiceMode = !isVoiceMode;
+            if (isVoiceMode) {
+                textInput.style.display = "none";
+                voiceInput.style.display = "block";
+                voiceToggle.textContent = "📝";
+            } else {
+                textInput.style.display = "block";
+                voiceInput.style.display = "none";
+                voiceToggle.textContent = "🎤";
+                resetVoiceInput();
+            }
         });
 
         // 按住说话
@@ -196,29 +254,11 @@
                 
                 // 更新UI
                 voiceBtn.classList.add("recording");
-                voiceBtn.innerText = "🎙️ 正在录音...";
-                resultContent.innerHTML = `
-                    <div class="result-item">
-                        <span class="result-label">状态：</span>
-                        <span class="result-value">正在录音中...</span>
-                    </div>
-                    <div class="result-item">
-                        <span class="result-label">提示：</span>
-                        <span class="result-value">请说一句话，松开按钮结束录音</span>
-                    </div>
-                `;
-                collapseContent.textContent = "";
+                voiceBtn.textContent = "🎙️ 正在录音...";
+                recognizeResult.textContent = "正在录音中...";
+                actionButtons.style.display = "none";
             } catch (error) {
-                resultContent.innerHTML = `
-                    <div class="result-item">
-                        <span class="result-label">状态：</span>
-                        <span class="error-value">麦克风权限错误</span>
-                    </div>
-                    <div class="result-item">
-                        <span class="result-label">错误：</span>
-                        <span class="result-value">${error.message}</span>
-                    </div>
-                `;
+                recognizeResult.textContent = `麦克风权限错误: ${error.message}`;
                 isRecording = false;
             }
         });
@@ -229,19 +269,8 @@
             isRecording = false;
             mediaRecorder.stop();
             voiceBtn.classList.remove("recording");
-            voiceBtn.innerText = "🎙️ 按住说话";
-            
-            // 更新UI
-            resultContent.innerHTML = `
-                <div class="result-item">
-                    <span class="result-label">状态：</span>
-                    <span class="result-value">录音完成，正在识别...</span>
-                </div>
-                <div class="result-item">
-                    <span class="result-label">提示：</span>
-                    <span class="result-value">请等待ASR API返回结果（约1-3秒）</span>
-                </div>
-            `;
+            voiceBtn.textContent = "🎙️ 按住说话";
+            recognizeResult.textContent = "正在识别...";
 
             mediaRecorder.onstop = async () => {
                 try {
@@ -251,25 +280,98 @@
                     
                     // 调用ASR API
                     const asrResult = await callVolcASR(audioBase64);
+                    console.log('ASR识别结果:', asrResult);
+                    console.log('识别结果类型:', typeof asrResult["识别结果"]);
+                    console.log('识别结果值:', asrResult["识别结果"]);
                     
-                    // 美化显示结果
-                    renderResult(asrResult);
-                    // 保存详细日志
-                    collapseContent.textContent = JSON.stringify(asrResult, null, 2);
+                    currentRecognizeText = asrResult["识别结果"] || "";
+                    console.log('currentRecognizeText:', currentRecognizeText);
+                    console.log('currentRecognizeText类型:', typeof currentRecognizeText);
+                    
+                    // 显示识别结果
+                    recognizeResult.textContent = currentRecognizeText;
+                    actionButtons.style.display = "flex";
                 } catch (error) {
-                    resultContent.innerHTML = `
-                        <div class="result-item">
-                            <span class="result-label">状态：</span>
-                            <span class="error-value">识别失败</span>
-                        </div>
-                        <div class="result-item">
-                            <span class="result-label">错误：</span>
-                            <span class="result-value">${error.message}</span>
-                        </div>
-                    `;
-                    collapseContent.textContent = `处理失败：${error.message}`;
+                    console.error('语音识别错误:', error);
+                    recognizeResult.textContent = `识别失败: ${error.message}`;
                 }
             };
+        });
+
+        // 取消按钮
+        cancelBtn.addEventListener("click", resetVoiceInput);
+
+        // 发送按钮
+        sendBtn.addEventListener("click", async () => {
+            if (!currentRecognizeText || currentRecognizeText.trim() === "") {
+                recognizeResult.textContent = "识别结果为空，请重新录音";
+                return;
+            }
+            
+            console.log('发送按钮点击，文本内容:', currentRecognizeText);
+            console.log('文本类型:', typeof currentRecognizeText);
+            console.log('文本长度:', currentRecognizeText.length);
+            
+            // 保存文本内容
+            const textToSend = currentRecognizeText;
+            
+            // 添加用户消息
+            addMessage(textToSend, "user");
+            resetVoiceInput();
+            
+            // 显示加载状态
+            const loadingId = addLoadingMessage();
+            
+            try {
+                // 调用智能体API
+                const agentResult = await callAgentAPI(textToSend);
+                
+                // 移除加载状态
+                removeLoadingMessage(loadingId);
+                
+                // 添加智能体回复
+                addMessage(agentResult, "bot");
+            } catch (error) {
+                // 移除加载状态
+                removeLoadingMessage(loadingId);
+                
+                // 添加错误消息
+                addMessage(`API调用失败: ${error.message}`, "bot");
+                console.error('发送按钮错误:', error);
+            }
+        });
+
+        // 发送文本消息
+        textInput.addEventListener("keypress", async (e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                const text = textInput.value.trim();
+                if (text) {
+                    // 添加用户消息
+                    addMessage(text, "user");
+                    textInput.value = "";
+                    
+                    // 显示加载状态
+                    const loadingId = addLoadingMessage();
+                    
+                    try {
+                        // 调用智能体API
+                        const agentResult = await callAgentAPI(text);
+                        
+                        // 移除加载状态
+                        removeLoadingMessage(loadingId);
+                        
+                        // 添加智能体回复
+                        addMessage(agentResult, "bot");
+                    } catch (error) {
+                        // 移除加载状态
+                        removeLoadingMessage(loadingId);
+                        
+                        // 添加错误消息
+                        addMessage(`API调用失败: ${error.message}`, "bot");
+                    }
+                }
+            }
         });
 
         // Blob转Base64
@@ -286,8 +388,8 @@
             const url = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash";
             
             const headers = {
-                "X-Api-App-Key": VOLC_APP_ID,
-                "X-Api-Access-Key": VOLC_ACCESS_TOKEN,
+                "X-Api-App-Key": CONFIG.volcAppId,
+                "X-Api-Access-Key": CONFIG.volcAccessToken,
                 "X-Api-Resource-Id": "volc.bigasr.auc_turbo",
                 "X-Api-Request-Id": self.crypto.randomUUID(),
                 "X-Api-Sequence": "-1",
@@ -295,7 +397,7 @@
             };
 
             const payload = {
-                "user": { "uid": VOLC_APP_ID },
+                "user": { "uid": CONFIG.volcAppId },
                 "audio": {
                     "data": audioBase64,
                     "format": "webm",
@@ -330,30 +432,114 @@
             };
         }
 
-        // 美化渲染结果
-        function renderResult(result) {
-            const isSuccess = result["官方状态码"] === "20000000";
-            const statusText = isSuccess ? "识别成功 ✅" : "识别失败 ❌";
-            const statusClass = isSuccess ? "success-value" : "error-value";
+        // 调用智能体API
+        async function callAgentAPI(text) {
+            console.log('=== 开始调用智能体API ===');
+            console.log('传入参数:', text);
+            console.log('参数类型:', typeof text);
+            console.log('参数长度:', text ? text.length : 0);
+            console.log('当前对话ID:', currentConversationId);
+            console.log('API URL:', CONFIG.agentApiUrl);
             
-            resultContent.innerHTML = `
-                <div class="result-item">
-                    <span class="result-label">状态：</span>
-                    <span class="${statusClass}">${statusText}</span>
-                </div>
-                <div class="result-item">
-                    <span class="result-label">识别结果：</span>
-                </div>
-                <div class="text-result">${result["识别结果"] || "无"}</div>
-                <div class="result-item">
-                    <span class="result-label">音频时长：</span>
-                    <span class="result-value">${result["音频时长(ms)"]} 毫秒 (约${(result["音频时长(ms)"]/1000).toFixed(1)}秒)</span>
-                </div>
-                <div class="result-item">
-                    <span class="result-label">LogID：</span>
-                    <span class="result-value">${result["LogID"]}</span>
-                </div>
-            `;
+            // 验证参数
+            if (!text || typeof text !== 'string' || text.trim() === '') {
+                console.error('参数验证失败: query为空');
+                throw new Error('查询内容不能为空');
+            }
+            
+            // 将认证信息放在请求头中
+            const headers = {
+                "appKey": CONFIG.agentAppKey,
+                "appSecret": CONFIG.agentAppSecret,
+                "Content-Type": "application/json"
+            };
+
+            const payload = {
+                "conversationId": currentConversationId,
+                "inputs": {},
+                "query": text.trim(),
+                "autoGenerateName": true,
+                "files": [],
+                "responseMode": "blocking"
+            };
+
+            console.log('请求头:', headers);
+            console.log('请求体:', payload);
+            console.log('请求体JSON:', JSON.stringify(payload));
+
+            try {
+                console.log('开始发送请求...');
+                const response = await fetch(CONFIG.agentApiUrl, {
+                    method: "POST",
+                    headers: headers,
+                    body: JSON.stringify(payload),
+                    timeout: 30000
+                });
+
+                console.log('响应状态:', response.status, response.statusText);
+                console.log('响应头:', Object.fromEntries(response.headers.entries()));
+                
+                const data = await response.json();
+                console.log('响应数据:', data);
+                
+                // 更新对话ID
+                if (data.conversationId) {
+                    currentConversationId = data.conversationId;
+                    console.log('更新对话ID:', currentConversationId);
+                }
+                
+                if (data.code === "1022009") {
+                    throw new Error("API密钥不正确，请检查配置");
+                } else if (data.code === "70004") {
+                    throw new Error("缺少认证信息，请检查API配置");
+                } else if (data.code) {
+                    throw new Error(`API错误: ${data.msg || data.message || "未知错误"}`);
+                }
+                
+                console.log('API调用成功，返回结果:', data.answer || data.message || data.bizData);
+                return data.answer || data.message || data.bizData || "智能体未返回结果";
+            } catch (error) {
+                console.error('API调用错误:', error);
+                throw error;
+            } finally {
+                console.log('=== API调用结束 ===');
+            }
+        }
+
+        // 添加消息
+        function addMessage(text, type) {
+            const messageDiv = document.createElement("div");
+            messageDiv.className = `message message-${type}`;
+            messageDiv.textContent = text;
+            chatBody.appendChild(messageDiv);
+            chatBody.scrollTop = chatBody.scrollHeight;
+            return messageDiv;
+        }
+
+        // 添加加载消息
+        function addLoadingMessage() {
+            const loadingDiv = document.createElement("div");
+            loadingDiv.className = "message message-bot";
+            loadingDiv.id = "loading-" + Date.now();
+            loadingDiv.innerHTML = '<div class="loading"></div>';
+            chatBody.appendChild(loadingDiv);
+            chatBody.scrollTop = chatBody.scrollHeight;
+            return loadingDiv.id;
+        }
+
+        // 移除加载消息
+        function removeLoadingMessage(id) {
+            const loadingDiv = document.getElementById(id);
+            if (loadingDiv) {
+                loadingDiv.remove();
+            }
+        }
+
+        // 重置语音输入
+        function resetVoiceInput() {
+            currentRecognizeText = "";
+            recognizeResult.textContent = "";
+            actionButtons.style.display = "none";
         }
     </script>
 </body>
