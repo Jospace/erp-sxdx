@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>火山引擎ASR大模型测试（美化版）</title>
+    <style>
+        * { 
+            margin: 0; 
+            padding: 0; 
+            box-sizing: border-box;
+            font-family: "微软雅黑", "PingFang SC", sans-serif;
+        }
+        body {
+            max-width: 900px;
+            margin: 40px auto;
+            padding: 0 20px;
+            background-color: #f8f9fa;
+        }
+        .title {
+            font-size: 28px;
+            font-weight: 600;
+            text-align: center;
+            color: #2c3e50;
+            margin-bottom: 30px;
+        }
+        .tips {
+            color: #e74c3c;
+            font-size: 14px;
+            text-align: center;
+            margin-bottom: 30px;
+            padding: 10px;
+            background-color: #ffebee;
+            border-radius: 8px;
+        }
+        .btn-container {
+            text-align: center;
+            margin-bottom: 30px;
+        }
+        #voiceBtn {
+            padding: 18px 40px;
+            font-size: 20px;
+            cursor: pointer;
+            border: none;
+            border-radius: 30px;
+            background-color: #3498db;
+            color: white;
+            transition: all 0.3s ease;
+            box-shadow: 0 4px 6px rgba(52, 152, 219, 0.2);
+        }
+        #voiceBtn.recording {
+            background-color: #e74c3c;
+            box-shadow: 0 4px 6px rgba(231, 76, 60, 0.2);
+        }
+        #voiceBtn:hover {
+            transform: translateY(-2px);
+        }
+        #voiceBtn:active {
+            transform: translateY(0);
+        }
+        .result-card {
+            background-color: white;
+            border-radius: 12px;
+            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+            padding: 25px;
+            margin-top: 20px;
+        }
+        .result-title {
+            font-size: 18px;
+            font-weight: 600;
+            color: #2c3e50;
+            margin-bottom: 20px;
+            padding-bottom: 10px;
+            border-bottom: 1px solid #eee;
+        }
+        .result-item {
+            margin-bottom: 15px;
+            font-size: 16px;
+            line-height: 1.8;
+        }
+        .result-label {
+            display: inline-block;
+            width: 100px;
+            font-weight: 600;
+            color: #34495e;
+        }
+        .result-value {
+            color: #2c3e50;
+        }
+        .success-value {
+            color: #27ae60;
+            font-weight: 600;
+        }
+        .error-value {
+            color: #e74c3c;
+            font-weight: 600;
+        }
+        .text-result {
+            font-size: 22px;
+            font-weight: 600;
+            color: #2c3e50;
+            padding: 15px;
+            background-color: #f1f9f6;
+            border-radius: 8px;
+            margin: 10px 0;
+            text-align: center;
+        }
+        .collapse-section {
+            margin-top: 20px;
+            border-top: 1px dashed #ddd;
+            padding-top: 20px;
+        }
+        .collapse-btn {
+            font-size: 14px;
+            color: #3498db;
+            cursor: pointer;
+            background: none;
+            border: none;
+            padding: 5px 0;
+        }
+        .collapse-content {
+            margin-top: 10px;
+            padding: 15px;
+            background-color: #f9f9f9;
+            border-radius: 8px;
+            font-size: 14px;
+            color: #666;
+            display: none;
+            white-space: pre-wrap;
+        }
+    </style>
+</head>
+<body>
+    <div class="title">火山引擎ASR大模型语音识别测试</div>
+    <div class="tips">⚠️ 已开启CORS插件 | 已允许麦克风权限</div>
+    
+    <div class="btn-container">
+        <button id="voiceBtn">🎙️ 按住说话</button>
+    </div>
+    
+    <div class="result-card" id="resultCard">
+        <div class="result-title">识别结果</div>
+        <div id="resultContent">
+            <div class="result-item">
+                <span class="result-label">状态：</span>
+                <span class="result-value">等待语音输入...</span>
+            </div>
+            <div class="result-item">
+                <span class="result-label">提示：</span>
+                <span class="result-value">按住按钮说一句话（如：我要采购100支黑色中性笔），松开后自动识别</span>
+            </div>
+        </div>
+        
+        <div class="collapse-section">
+            <button class="collapse-btn" id="collapseBtn">📋 查看详细日志（点击展开/收起）</button>
+            <div class="collapse-content" id="collapseContent"></div>
+        </div>
+    </div>
+
+    <script>
+        // 火山引擎密钥配置
+        const VOLC_APP_ID = "8333923044";
+        const VOLC_ACCESS_TOKEN = "PqYSsod760T6xMOv4snKm8OrclT7YywO";
+
+        // DOM元素
+        const voiceBtn = document.getElementById("voiceBtn");
+        const resultContent = document.getElementById("resultContent");
+        const collapseContent = document.getElementById("collapseContent");
+        const collapseBtn = document.getElementById("collapseBtn");
+        let mediaRecorder;
+        let audioChunks = [];
+        let isRecording = false;
+
+        // 折叠/展开日志
+        collapseBtn.addEventListener("click", () => {
+            const content = document.getElementById("collapseContent");
+            content.style.display = content.style.display === "none" ? "block" : "none";
+        });
+
+        // 按住说话
+        voiceBtn.addEventListener("mousedown", async () => {
+            try {
+                isRecording = true;
+                audioChunks = [];
+                const stream = await navigator.mediaDevices.getUserMedia({ 
+                    audio: {
+                        sampleRate: 16000,
+                        channelCount: 1,
+                        echoCancellation: true
+                    } 
+                });
+                mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm; codecs=opus' });
+                
+                mediaRecorder.ondataavailable = (e) => audioChunks.push(e.data);
+                mediaRecorder.start();
+                
+                // 更新UI
+                voiceBtn.classList.add("recording");
+                voiceBtn.innerText = "🎙️ 正在录音...";
+                resultContent.innerHTML = `
+                    <div class="result-item">
+                        <span class="result-label">状态：</span>
+                        <span class="result-value">正在录音中...</span>
+                    </div>
+                    <div class="result-item">
+                        <span class="result-label">提示：</span>
+                        <span class="result-value">请说一句话，松开按钮结束录音</span>
+                    </div>
+                `;
+                collapseContent.textContent = "";
+            } catch (error) {
+                resultContent.innerHTML = `
+                    <div class="result-item">
+                        <span class="result-label">状态：</span>
+                        <span class="error-value">麦克风权限错误</span>
+                    </div>
+                    <div class="result-item">
+                        <span class="result-label">错误：</span>
+                        <span class="result-value">${error.message}</span>
+                    </div>
+                `;
+                isRecording = false;
+            }
+        });
+
+        // 松开结束
+        voiceBtn.addEventListener("mouseup", async () => {
+            if (!isRecording) return;
+            isRecording = false;
+            mediaRecorder.stop();
+            voiceBtn.classList.remove("recording");
+            voiceBtn.innerText = "🎙️ 按住说话";
+            
+            // 更新UI
+            resultContent.innerHTML = `
+                <div class="result-item">
+                    <span class="result-label">状态：</span>
+                    <span class="result-value">录音完成，正在识别...</span>
+                </div>
+                <div class="result-item">
+                    <span class="result-label">提示：</span>
+                    <span class="result-value">请等待ASR API返回结果（约1-3秒）</span>
+                </div>
+            `;
+
+            mediaRecorder.onstop = async () => {
+                try {
+                    // 转Base64
+                    const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+                    const audioBase64 = await blobToBase64(audioBlob);
+                    
+                    // 调用ASR API
+                    const asrResult = await callVolcASR(audioBase64);
+                    
+                    // 美化显示结果
+                    renderResult(asrResult);
+                    // 保存详细日志
+                    collapseContent.textContent = JSON.stringify(asrResult, null, 2);
+                } catch (error) {
+                    resultContent.innerHTML = `
+                        <div class="result-item">
+                            <span class="result-label">状态：</span>
+                            <span class="error-value">识别失败</span>
+                        </div>
+                        <div class="result-item">
+                            <span class="result-label">错误：</span>
+                            <span class="result-value">${error.message}</span>
+                        </div>
+                    `;
+                    collapseContent.textContent = `处理失败：${error.message}`;
+                }
+            };
+        });
+
+        // Blob转Base64
+        function blobToBase64(blob) {
+            return new Promise((resolve) => {
+                const reader = new FileReader();
+                reader.onloadend = () => resolve(reader.result.split(',')[1]);
+                reader.readAsDataURL(blob);
+            });
+        }
+
+        // 调用火山引擎ASR API
+        async function callVolcASR(audioBase64) {
+            const url = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash";
+            
+            const headers = {
+                "X-Api-App-Key": VOLC_APP_ID,
+                "X-Api-Access-Key": VOLC_ACCESS_TOKEN,
+                "X-Api-Resource-Id": "volc.bigasr.auc_turbo",
+                "X-Api-Request-Id": self.crypto.randomUUID(),
+                "X-Api-Sequence": "-1",
+                "Content-Type": "application/json"
+            };
+
+            const payload = {
+                "user": { "uid": VOLC_APP_ID },
+                "audio": {
+                    "data": audioBase64,
+                    "format": "webm",
+                    "rate": 16000
+                },
+                "request": {
+                    "model_name": "bigmodel",
+                    "enable_punc": true,
+                    "enable_itn": true,
+                    "dialect": "shandonghua"
+                }
+            };
+
+            const response = await fetch(url, {
+                method: "POST",
+                headers: headers,
+                body: JSON.stringify(payload),
+                timeout: 30000
+            });
+
+            const responseHeaders = Object.fromEntries(response.headers.entries());
+            const responseBody = await response.json();
+
+            return {
+                "响应状态码": response.status,
+                "官方状态码": responseHeaders["x-api-status-code"],
+                "官方错误信息": responseHeaders["x-api-message"],
+                "LogID": responseHeaders["x-tt-logid"],
+                "识别结果": responseBody.result?.text || "无",
+                "音频时长(ms)": responseBody.audio_info?.duration || 0,
+                "原始响应体": responseBody
+            };
+        }
+
+        // 美化渲染结果
+        function renderResult(result) {
+            const isSuccess = result["官方状态码"] === "20000000";
+            const statusText = isSuccess ? "识别成功 ✅" : "识别失败 ❌";
+            const statusClass = isSuccess ? "success-value" : "error-value";
+            
+            resultContent.innerHTML = `
+                <div class="result-item">
+                    <span class="result-label">状态：</span>
+                    <span class="${statusClass}">${statusText}</span>
+                </div>
+                <div class="result-item">
+                    <span class="result-label">识别结果：</span>
+                </div>
+                <div class="text-result">${result["识别结果"] || "无"}</div>
+                <div class="result-item">
+                    <span class="result-label">音频时长：</span>
+                    <span class="result-value">${result["音频时长(ms)"]} 毫秒 (约${(result["音频时长(ms)"]/1000).toFixed(1)}秒)</span>
+                </div>
+                <div class="result-item">
+                    <span class="result-label">LogID：</span>
+                    <span class="result-value">${result["LogID"]}</span>
+                </div>
+            `;
+        }
+    </script>
+</body>
+</html>
