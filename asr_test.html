@@ -70,11 +70,10 @@
             padding: 10px;
             border-top: 1px solid #e0e0e0;
             display: flex;
-            align-items: center;
-            gap: 10px;
+            flex-direction: column;
+            gap: 8px;
         }
         .input-container {
-            flex: 1;
             position: relative;
         }
         .text-input {
@@ -85,8 +84,8 @@
             font-size: 16px;
             outline: none;
             resize: none;
-            min-height: 40px;
-            max-height: 120px;
+            height: 40px;
+            line-height: 24px;
         }
         .voice-toggle {
             position: absolute;
@@ -99,39 +98,107 @@
             cursor: pointer;
             color: #128c7e;
         }
+        .voice-toggle:hover {
+            color: #128c7e;
+        }
         .voice-input {
             display: none;
             width: 100%;
             border: 1px solid #e0e0e0;
             border-radius: 20px;
-            padding: 15px;
-            text-align: center;
+            padding: 0 16px;
             background-color: #f8f9fa;
+            height: 40px;
+            align-items: center;
+            justify-content: space-between;
         }
         .voice-btn {
-            padding: 12px 30px;
-            font-size: 16px;
+            flex: 1;
+            padding: 6px 20px;
+            font-size: 14px;
             cursor: pointer;
             border: none;
-            border-radius: 25px;
+            border-radius: 15px;
             background-color: #128c7e;
             color: white;
             transition: all 0.3s ease;
+            text-align: center;
         }
         .voice-btn.recording {
             background-color: #e74c3c;
         }
+        .text-toggle {
+            background: none;
+            border: none;
+            font-size: 20px;
+            cursor: pointer;
+            color: #128c7e;
+            margin-left: 10px;
+        }
+        .text-toggle:hover {
+            color: #128c7e;
+        }
         .action-buttons {
             display: none;
             gap: 10px;
-            margin-top: 10px;
+            justify-content: center;
         }
-        .action-btn {
-            padding: 8px 16px;
+        .recognize-result {
+            display: none;
+            padding: 8px;
+            background-color: #f8f9fa;
+            border-radius: 8px;
+            font-size: 14px;
+            min-height: 32px;
+        }
+        .result-popup {
+            position: fixed;
+            bottom: 100px;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 90%;
+            max-width: 500px;
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.15);
+            padding: 15px;
+            z-index: 1000;
+        }
+        .result-popup-header {
+            font-size: 14px;
+            color: #666;
+            margin-bottom: 10px;
+        }
+        .result-popup-input {
+            width: 100%;
+            border: 1px solid #e0e0e0;
+            border-radius: 8px;
+            padding: 10px;
+            font-size: 16px;
+            outline: none;
+            resize: vertical;
+            min-height: 80px;
+            margin-bottom: 15px;
+        }
+        .result-popup-buttons {
+            display: flex;
+            gap: 10px;
+            justify-content: flex-end;
+        }
+        .result-popup-btn {
+            padding: 8px 20px;
             border: none;
             border-radius: 15px;
             font-size: 14px;
             cursor: pointer;
+        }
+        .result-popup-cancel {
+            background-color: #f0f0f0;
+            color: #333;
+        }
+        .result-popup-send {
+            background-color: #128c7e;
+            color: white;
         }
         .cancel-btn {
             background-color: #e0e0e0;
@@ -174,17 +241,25 @@
         
         <div class="chat-input">
             <div class="input-container">
+                <!-- 文本输入模式 -->
                 <textarea class="text-input" id="textInput" placeholder="输入消息..."></textarea>
                 <button class="voice-toggle" id="voiceToggle">🎤</button>
-                
-                <div class="voice-input" id="voiceInput">
-                    <button class="voice-btn" id="voiceBtn">🎙️ 按住说话</button>
-                    <div class="recognize-result" id="recognizeResult"></div>
-                    <div class="action-buttons" id="actionButtons">
-                        <button class="action-btn cancel-btn" id="cancelBtn">取消</button>
-                        <button class="action-btn send-btn" id="sendBtn">发送</button>
-                    </div>
-                </div>
+            </div>
+            
+            <!-- 语音输入模式 -->
+            <div class="voice-input" id="voiceInput">
+                <button class="voice-btn" id="voiceBtn">按住说话</button>
+                <button class="text-toggle" id="textToggle">📝</button>
+            </div>
+        </div>
+        
+        <!-- 识别结果弹框 -->
+        <div class="result-popup" id="resultPopup" style="display: none;">
+            <div class="result-popup-header">语音识别结果</div>
+            <textarea class="result-popup-input" id="resultPopupInput" placeholder="点击可编辑"></textarea>
+            <div class="result-popup-buttons">
+                <button class="result-popup-btn result-popup-cancel" id="popupCancelBtn">取消</button>
+                <button class="result-popup-btn result-popup-send" id="popupSendBtn">发送</button>
             </div>
         </div>
     </div>
@@ -207,10 +282,6 @@
         const voiceToggle = document.getElementById("voiceToggle");
         const voiceInput = document.getElementById("voiceInput");
         const voiceBtn = document.getElementById("voiceBtn");
-        const recognizeResult = document.getElementById("recognizeResult");
-        const actionButtons = document.getElementById("actionButtons");
-        const cancelBtn = document.getElementById("cancelBtn");
-        const sendBtn = document.getElementById("sendBtn");
 
         // 状态变量
         let mediaRecorder;
@@ -225,14 +296,23 @@
             isVoiceMode = !isVoiceMode;
             if (isVoiceMode) {
                 textInput.style.display = "none";
-                voiceInput.style.display = "block";
-                voiceToggle.textContent = "📝";
+                voiceInput.style.display = "flex";
+                voiceToggle.style.display = "none";
             } else {
                 textInput.style.display = "block";
                 voiceInput.style.display = "none";
-                voiceToggle.textContent = "🎤";
+                voiceToggle.style.display = "block";
                 resetVoiceInput();
             }
+        });
+
+        // 切换回文本输入模式
+        document.getElementById("textToggle").addEventListener("click", () => {
+            isVoiceMode = false;
+            textInput.style.display = "block";
+            voiceInput.style.display = "none";
+            voiceToggle.style.display = "block";
+            resetVoiceInput();
         });
 
         // 按住说话
@@ -254,11 +334,9 @@
                 
                 // 更新UI
                 voiceBtn.classList.add("recording");
-                voiceBtn.textContent = "🎙️ 正在录音...";
-                recognizeResult.textContent = "正在录音中...";
-                actionButtons.style.display = "none";
+                voiceBtn.textContent = "正在录音...";
             } catch (error) {
-                recognizeResult.textContent = `麦克风权限错误: ${error.message}`;
+                addMessage(`麦克风权限错误: ${error.message}`, "bot");
                 isRecording = false;
             }
         });
@@ -269,8 +347,7 @@
             isRecording = false;
             mediaRecorder.stop();
             voiceBtn.classList.remove("recording");
-            voiceBtn.textContent = "🎙️ 按住说话";
-            recognizeResult.textContent = "正在识别...";
+            voiceBtn.textContent = "按住说话";
 
             mediaRecorder.onstop = async () => {
                 try {
@@ -288,43 +365,54 @@
                     console.log('currentRecognizeText:', currentRecognizeText);
                     console.log('currentRecognizeText类型:', typeof currentRecognizeText);
                     
-                    // 显示识别结果
-                    recognizeResult.textContent = currentRecognizeText;
-                    actionButtons.style.display = "flex";
+                    // 显示弹框
+                    showResultPopup(currentRecognizeText);
                 } catch (error) {
                     console.error('语音识别错误:', error);
-                    recognizeResult.textContent = `识别失败: ${error.message}`;
+                    addMessage(`识别失败: ${error.message}`, "bot");
                 }
             };
         });
 
-        // 取消按钮
-        cancelBtn.addEventListener("click", resetVoiceInput);
+        // 显示识别结果弹框
+        function showResultPopup(text) {
+            const popup = document.getElementById("resultPopup");
+            const input = document.getElementById("resultPopupInput");
+            input.value = text;
+            popup.style.display = "block";
+        }
 
-        // 发送按钮
-        sendBtn.addEventListener("click", async () => {
-            if (!currentRecognizeText || currentRecognizeText.trim() === "") {
-                recognizeResult.textContent = "识别结果为空，请重新录音";
+        // 隐藏识别结果弹框
+        function hideResultPopup() {
+            const popup = document.getElementById("resultPopup");
+            popup.style.display = "none";
+        }
+
+        // 弹框取消按钮
+        document.getElementById("popupCancelBtn").addEventListener("click", () => {
+            hideResultPopup();
+        });
+
+        // 弹框发送按钮
+        document.getElementById("popupSendBtn").addEventListener("click", async () => {
+            const input = document.getElementById("resultPopupInput");
+            const text = input.value.trim();
+            
+            if (!text) {
+                alert("请输入内容");
                 return;
             }
             
-            console.log('发送按钮点击，文本内容:', currentRecognizeText);
-            console.log('文本类型:', typeof currentRecognizeText);
-            console.log('文本长度:', currentRecognizeText.length);
-            
-            // 保存文本内容
-            const textToSend = currentRecognizeText;
-            
             // 添加用户消息
-            addMessage(textToSend, "user");
-            resetVoiceInput();
+            addMessage(text, "user");
+            hideResultPopup();
             
             // 显示加载状态
             const loadingId = addLoadingMessage();
             
             try {
                 // 调用智能体API
-                const agentResult = await callAgentAPI(textToSend);
+                const agentResult = await callAgentAPI(text);
                 
                 // 移除加载状态
                 removeLoadingMessage(loadingId);
