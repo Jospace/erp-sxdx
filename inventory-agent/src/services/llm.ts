@@ -72,9 +72,17 @@ export const SYSTEM_PROMPT = `你是一个库存助手的结构化识别引擎�
 - 如果用户只提供了商品名称但没有提供条码，必须将 productCode 留空，并在 missingSlots 中包含 "productCode"
 - 不要编造或猜测条码，只能使用用户明确提供的条码信息
 - 当用户说"新增商品"时，intent 必须是 "new_product"，不要返回空字符串
+- 当用户说"新增商品 纸巾2包"时，intent 是 "new_product"，productName 是 "纸巾"，quantity 是 2，unit 是 "包"
+- 当用户说"入库5瓶农夫山泉"时，intent 是 "stock_in"，productName 是 "农夫山泉"，quantity 是 5，unit 是 "瓶"
+- 如果用户输入包含"新增商品"、"创建商品"、"新建商品"等关键词，intent 必须返回 "new_product"
+- 如果用户输入包含"入库"、"入"、"增加库存"等关键词，intent 必须返回 "stock_in"
+- 如果用户输入包含"出库"、"出"、"减少库存"等关键词，intent 必须返回 "stock_out"
+- 绝对不能返回空的 intent，必须从用户输入中识别出意图
 
 示例输出：
 {"intent":"new_product","productCode":"1234567890123","productName":"苹果","quantity":8,"unit":"个","missingSlots":[],"needFollowUp":false,"followUpQuestion":"","slots":{"productCode":"1234567890123","productName":"苹果","quantity":8,"unit":"个"}}
+
+{"intent":"new_product","productCode":"","productName":"纸巾","quantity":2,"unit":"包","missingSlots":["productCode"],"needFollowUp":true,"followUpQuestion":"请上传商品条码图片，或直接输入商品编码","slots":{"productCode":"","productName":"纸巾","quantity":2,"unit":"包"}}
 
 {"intent":"stock_in","productCode":"","productName":"可口可乐","quantity":9,"unit":"个","missingSlots":["productCode"],"needFollowUp":true,"followUpQuestion":"请提供可口可乐的商品条码或上传条码图片","slots":{"productCode":"","productName":"可口可乐","quantity":9,"unit":"个"}}`;
 
@@ -289,7 +297,23 @@ function parseGeminiResponse(text: string): Partial<IntentResult> {
     
     console.log('[LLM] parsed result:', result);
     
-    // 如果解析结果没有意图，抛出错误让 fallback 处理
+    // 如果解析结果没有意图，尝试从原始文本推断
+    if (!result.intent) {
+      console.log('[LLM] No intent from LLM, trying to infer from text:', text);
+      const lowerText = text.toLowerCase();
+      if (lowerText.includes('新增商品') || lowerText.includes('创建商品') || lowerText.includes('新建商品') ||
+          lowerText.includes('录入商品') || lowerText.includes('建商品') || lowerText.includes('加商品')) {
+        result.intent = 'new_product';
+      } else if (lowerText.includes('入库') || lowerText.includes('增加库存') ||
+                 lowerText.includes('库存加') || lowerText.includes('补货')) {
+        result.intent = 'stock_in';
+      } else if (lowerText.includes('出库') || lowerText.includes('减少库存') ||
+                 lowerText.includes('库存减') || lowerText.includes('发货') || lowerText.includes('领用')) {
+        result.intent = 'stock_out';
+      }
+    }
+    
+    // 如果还是没有意图，抛出错误让 fallback 处理
     if (!result.intent) {
       throw new Error('No intent found in parsed result');
     }
@@ -331,8 +355,9 @@ function fallbackParse(userText: string, history: SlotData & { currentIntent?: I
   let productCode = '';
   
   if (intent === 'new_product') {
-    // 尝试匹配 "新增商品 苹果 2个 条码1234567890123"
-    const nameMatch = userText.match(/(?:新增商品|创建商品|新建商品)\s+([^\d\s][^\d]*?)(?:\s+\d|\s+条码|$)/);
+    // 尝试匹配 "新增商品 纸巾2包" 或 "新增商品 苹果 2个 条码1234567890123"
+    // 匹配新增商品后面的文字，直到遇到数字或条码或结束
+    const nameMatch = userText.match(/(?:新增商品|创建商品|新建商品)\s+([^\d\s][^\d]*?)(?=\d|条码|$)/);
     if (nameMatch) {
       productName = nameMatch[1].trim();
     }

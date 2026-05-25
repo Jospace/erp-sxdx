@@ -104,7 +104,13 @@ export function useSessionState(): UseSessionStateReturn {
     
     setSession(prev => {
       let newIntent: IntentType = intentResult.intent || '' as IntentType;
-      let newSlots = { ...prev.slots };
+      // 新的请求：只继承单位，商品名称和条码必须本次提供
+      let newSlots = {
+        ...prev.slots,
+        productCode: '',
+        productName: '',
+        quantity: null,
+      };
 
       // 优先使用图片识别出的条码
       if (imageResult.barcode) {

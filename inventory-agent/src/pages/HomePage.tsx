@@ -157,14 +157,16 @@ export default function HomePage() {
       } else if (result.intent === 'stock_in' || result.intent === 'stock_out') {
         const intent = result.intent;
         let productName = llmSlots.productName || result.productName || '';
+        // 本次请求明确提供的条码（图片或文字）
         let productCode = llmSlots.productCode || result.productCode || '';
 
         let finalUnit = userUnit || '个';
 
+        // 新的入库/出库请求：只使用本次提供的商品信息，不继承上次的条码
         const currentSlots = {
           ...session.slots,
           productName: productName || llmSlots.productName || result.productName,
-          productCode: llmSlots.productCode || result.productCode || productCode,
+          productCode: productCode, // 只有本次明确提供了才使用，否则为空
           quantity: finalQuantity,
           unit: finalUnit,
           price: llmSlots.price || session.slots.price,
