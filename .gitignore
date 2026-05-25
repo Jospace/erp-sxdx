@@ -1,0 +1,22 @@
+# macOS
+.DS_Store
+
+# Logs
+logs
+*.log
+npm-debug.log*
+
+# Dependencies
+node_modules
+
+# Build
+dist
+dist-ssr
+
+# Editor
+.vscode
+.idea
+*.sw?
+
+# Env
+.env.local
