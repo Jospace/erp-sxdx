@@ -1,0 +1,56 @@
+@import "tailwindcss";
+
+:root {
+  /* 中国电信品牌色 */
+  --color-brand: #0052D9;
+  --color-brand-light: #1890FF;
+  --color-brand-dark: #003A8C;
+  
+  /* 背景色 */
+  --color-bg: #F5F7FA;
+  --color-card: #FFFFFF;
+  --color-input-bg: #FAFAFA;
+  
+  /* 边框色 */
+  --color-border: #E8E8E8;
+  
+  /* 功能色 */
+  --color-success: #52C41A;
+  --color-warning: #FA8C16;
+  --color-error: #F5222D;
+  --color-info: #1890FF;
+  
+  /* 文字色 */
+  --color-text: #262626;
+  --color-text-secondary: #8C8C8C;
+  --color-text-hint: #BFBFBF;
+  --color-text-label: #595959;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background-color: var(--color-bg);
+  color: var(--color-text);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+button:active {
+  transform: scale(0.98);
+}
+
+input:focus, textarea:focus {
+  transition: border-color 0.2s, box-shadow 0.2s;
+}

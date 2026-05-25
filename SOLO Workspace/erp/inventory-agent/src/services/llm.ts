@@ -1,0 +1,438 @@
+import axios from 'axios';
+import { OpenAI } from 'openai';
+import type { IntentResult, IntentType, SlotData } from '../types';
+
+const LLM_API_URL = import.meta.env.VITE_LLM_API_URL || '';
+const LLM_API_KEY = import.meta.env.VITE_LLM_API_KEY || '';
+const LLM_MODEL = import.meta.env.VITE_LLM_MODEL || 'gemini-2.0-flash';
+const LLM_MOCK = import.meta.env.VITE_LLM_MOCK === 'true';
+
+const openai = new OpenAI({
+  baseURL: LLM_API_URL,
+  apiKey: LLM_API_KEY,
+  dangerouslyAllowBrowser: true,
+});
+
+export function getLlmMockStatus(): boolean {
+  return LLM_MOCK;
+}
+
+export const SYSTEM_PROMPT = `你是一个库存助手的结构化识别引擎。
+
+你的任务是根据用户输入的文本、ASR结果、条码/二维码识别结果、OCR文字、历史会话槽位，输出一个严格固定格式的 JSON。
+
+你只负责：
+1. 意图识别
+2. 槽位提取
+3. 缺失字段判断
+4. 追问语句生成
+5. 多轮上下文合并
+6. 字段修正
+
+你不负责：
+1. 解码条形码或二维码
+2. 语音转文字
+3. 猜测供应商主数据
+
+规则：
+- 仅支持意图：new_product、stock_in、stock_out
+- productCode 优先使用条码/二维码结果
+- supplierId 和 supplierName 不是一期必填，禁止自行猜测
+- quantity 对 stock_in / stock_out / new_product 都有效
+  - stock_in / stock_out：quantity 表示出入库数量（必填）
+  - new_product：quantity 表示初始库存数量（可选，默认为0）
+- new_product 必填：productCode、productName、unit
+- stock_in 必填：productCode、quantity
+- stock_out 必填：productCode、quantity
+- 如果槽位不全，必须返回 missingSlots、needFollowUp、followUpQuestion
+- 一次只追问一个最关键问题
+- 只输出 JSON
+- 不要输出解释
+- 不要输出 Markdown
+- 不要输出代码块
+
+重要：JSON字段必须使用以下驼峰命名：
+- intent: 意图类型
+- productCode: 商品条码
+- productName: 商品名称  
+- quantity: 数量
+- unit: 单位
+- missingSlots: 缺失槽位数组
+- needFollowUp: 是否需要追问
+- followUpQuestion: 追问问题
+- slots: { productCode, productName, quantity, unit }
+
+重要规则：
+- productCode（商品条码）是入库/出库的必填字段，必须通过用户输入或条码图片获取
+- 如果用户只提供了商品名称但没有提供条码，必须将 productCode 留空，并在 missingSlots 中包含 "productCode"
+- 不要编造或猜测条码，只能使用用户明确提供的条码信息
+
+示例输出：
+{"intent":"stock_in","productCode":"","productName":"可口可乐","quantity":9,"unit":"个","missingSlots":["productCode"],"needFollowUp":true,"followUpQuestion":"请提供可口可乐的商品条码或上传条码图片","slots":{"productCode":"","productName":"可口可乐","quantity":9,"unit":"个"}}`;
+
+export interface LLMInput {
+  userText: string;
+  asrText: string;
+  barcode: string;
+  qrcode: string;
+  ocrTexts: string[];
+  imageUrl?: string;
+  sessionState: SlotData & { currentIntent?: IntentType };
+}
+
+function buildUserMessage(input: LLMInput): string {
+  const parts: string[] = [];
+
+  if (input.userText) {
+    parts.push(`用户手动输入: ${input.userText}`);
+  }
+  if (input.asrText) {
+    parts.push(`语音识别文本: ${input.asrText}`);
+  }
+  if (input.barcode) {
+    parts.push(`条码识别结果: ${input.barcode}`);
+  }
+  if (input.qrcode) {
+    parts.push(`二维码识别结果: ${input.qrcode}`);
+  }
+  if (input.ocrTexts.length > 0) {
+    parts.push(`OCR文字识别结果: ${input.ocrTexts.join(', ')}`);
+  }
+
+  const hasHistory = input.sessionState && (
+    input.sessionState.productCode ||
+    input.sessionState.productName ||
+    input.sessionState.quantity !== null ||
+    input.sessionState.unit
+  );
+
+  if (hasHistory) {
+    const historyParts: string[] = [];
+    if (input.sessionState.productCode) historyParts.push(`商品编码: ${input.sessionState.productCode}`);
+    if (input.sessionState.productName) historyParts.push(`商品名称: ${input.sessionState.productName}`);
+    if (input.sessionState.quantity !== null) historyParts.push(`数量: ${input.sessionState.quantity}`);
+    if (input.sessionState.unit) historyParts.push(`单位: ${input.sessionState.unit}`);
+    parts.push(`历史槽位: ${historyParts.join(', ')}`);
+  }
+
+  return parts.join('\n');
+}
+
+function getRequiredSlots(intent: IntentType): string[] {
+  switch (intent) {
+    case 'new_product':
+      return ['productCode', 'productName', 'unit'];
+    case 'stock_in':
+    case 'stock_out':
+      return ['productCode', 'quantity'];
+    default:
+      return [];
+  }
+}
+
+export function getMissingSlots(intent: IntentType, slots: Partial<IntentResult>): string[] {
+  const required = getRequiredSlots(intent);
+  const missing: string[] = [];
+
+  if (!intent) return [];
+
+  for (const slot of required) {
+    switch (slot) {
+      case 'productCode':
+        if (!slots.productCode) missing.push('productCode');
+        break;
+      case 'productName':
+        if (!slots.productName) missing.push('productName');
+        break;
+      case 'quantity':
+        if (slots.quantity === null || slots.quantity === undefined) missing.push('quantity');
+        break;
+      case 'unit':
+        if (!slots.unit) missing.push('unit');
+        break;
+    }
+  }
+
+  return missing;
+}
+
+export function generateFollowUpQuestion(intent: IntentType, missingSlots: string[]): string {
+  if (missingSlots.length === 0 || !intent) return '';
+  
+  const firstMissing = missingSlots[0];
+
+  switch (intent) {
+    case 'new_product':
+      switch (firstMissing) {
+        case 'productCode':
+          return '请上传商品条码图片，或直接输入商品编码';
+        case 'productName':
+          return '这个商品名称是什么？';
+        case 'unit':
+          return '这个商品的单位是什么？比如 个、瓶、箱';
+      }
+      break;
+    case 'stock_in':
+      switch (firstMissing) {
+        case 'productCode':
+          return '请提供商品条码，或上传商品图片';
+        case 'quantity':
+          return '要入库多少？';
+      }
+      break;
+    case 'stock_out':
+      switch (firstMissing) {
+        case 'productCode':
+          return '请提供商品条码，或上传商品图片';
+        case 'quantity':
+          return '要出库多少？';
+      }
+      break;
+  }
+
+  return '';
+}
+
+export function mergeSlots(
+  history: SlotData,
+  current: Partial<IntentResult>,
+  userText: string
+): IntentResult {
+  const merged: IntentResult = {
+    intent: current.intent || ('' as IntentType),
+    productCode: current.productCode || history.productCode || '',
+    productName: current.productName || history.productName || '',
+    quantity: current.quantity ?? history.quantity ?? null,
+    unit: current.unit || history.unit || '个',
+    supplierId: current.supplierId || history.supplierId,
+    supplierName: current.supplierName || history.supplierName,
+    warehouseId: current.warehouseId || history.warehouseId,
+    warehouseName: current.warehouseName || history.warehouseName,
+    rawText: current.rawText || userText,
+    source: current.source || { image: false, voice: false, text: true },
+    missingSlots: [],
+    needFollowUp: false,
+    followUpQuestion: '',
+    confidence: current.confidence || 0.9,
+    slots: current.slots,
+  };
+
+  const intent = merged.intent as IntentType;
+  if (intent) {
+    merged.missingSlots = getMissingSlots(intent, merged);
+    if (current.needFollowUp !== undefined) {
+      merged.needFollowUp = current.needFollowUp;
+    } else {
+      merged.needFollowUp = merged.missingSlots.length > 0;
+    }
+    merged.followUpQuestion = current.followUpQuestion || generateFollowUpQuestion(intent, merged.missingSlots);
+  }
+
+  return merged;
+}
+
+function parseGeminiResponse(text: string): Partial<IntentResult> {
+  try {
+    // 先尝试直接解析整个文本
+    let parsed: any;
+    try {
+      parsed = JSON.parse(text.trim());
+      console.log('[LLM] direct parse success:', parsed);
+    } catch {
+      // 如果直接解析失败，尝试提取 JSON 部分
+      const jsonMatch = text.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        console.error('[LLM] No JSON found in response');
+        throw new Error('No JSON found in response');
+      }
+      parsed = JSON.parse(jsonMatch[0]);
+      console.log('[LLM] extracted parse success:', parsed);
+    }
+    
+    const slots = parsed.slots || {};
+    
+    // 兼容下划线命名和驼峰命名
+    const getValue = (camelKey: string, snakeKey: string) => {
+      return parsed[camelKey] !== undefined ? parsed[camelKey] : parsed[snakeKey];
+    };
+    
+    const getSlotValue = (camelKey: string, snakeKey: string) => {
+      return slots[camelKey] !== undefined ? slots[camelKey] : slots[snakeKey];
+    };
+    
+    const result = {
+      intent: getValue('intent', 'intent') || '',
+      productCode: getValue('productCode', 'product_code') || getSlotValue('productCode', 'product_code') || '',
+      productName: getValue('productName', 'product_name') || getSlotValue('productName', 'product_name') || '',
+      quantity: typeof getValue('quantity', 'quantity') === 'number' ? getValue('quantity', 'quantity') : (typeof getSlotValue('quantity', 'quantity') === 'number' ? getSlotValue('quantity', 'quantity') : null),
+      unit: getValue('unit', 'unit') || getSlotValue('unit', 'unit') || '',
+      supplierId: getValue('supplierId', 'supplier_id') || getSlotValue('supplierId', 'supplier_id'),
+      supplierName: getValue('supplierName', 'supplier_name') || getSlotValue('supplierName', 'supplier_name'),
+      warehouseId: getValue('warehouseId', 'warehouse_id') || getSlotValue('warehouseId', 'warehouse_id'),
+      warehouseName: getValue('warehouseName', 'warehouse_name') || getSlotValue('warehouseName', 'warehouse_name'),
+      rawText: getValue('rawText', 'raw_text') || '',
+      source: getValue('source', 'source') || { image: false, voice: false, text: true },
+      missingSlots: getValue('missingSlots', 'missing_fields') || getValue('missingSlots', 'missing_slots') || [],
+      needFollowUp: getValue('needFollowUp', 'need_follow_up') !== undefined ? getValue('needFollowUp', 'need_follow_up') : (getValue('followUp', 'follow_up') !== undefined ? getValue('followUp', 'follow_up') : false),
+      followUpQuestion: getValue('followUpQuestion', 'follow_up_question') || getValue('followUp', 'follow_up') || '',
+      confidence: typeof getValue('confidence', 'confidence') === 'number' ? getValue('confidence', 'confidence') : 0.9,
+      slots: slots,
+    };
+    
+    console.log('[LLM] parsed result:', result);
+    return result;
+  } catch (e) {
+    console.error('[LLM] parseGeminiResponse error:', e);
+    return {};
+  }
+}
+
+function fallbackParse(userText: string, history: SlotData & { currentIntent?: IntentType }): IntentResult {
+  const lowerText = userText.toLowerCase();
+  let intent: IntentType = '';
+
+  if (lowerText.includes('新增商品') || lowerText.includes('创建商品') || lowerText.includes('新建') || 
+      lowerText.includes('录入商品') || lowerText.includes('建商品')) {
+    intent = 'new_product';
+  } else if (lowerText.includes('入库') || lowerText.includes('入') || lowerText.includes('增加库存') || 
+             lowerText.includes('库存加') || lowerText.includes('加') || lowerText.includes('补货')) {
+    intent = 'stock_in';
+  } else if (lowerText.includes('出库') || lowerText.includes('出') || lowerText.includes('减少库存') || 
+             lowerText.includes('库存减') || lowerText.includes('减') || lowerText.includes('发货') || lowerText.includes('领用')) {
+    intent = 'stock_out';
+  }
+
+  if (!intent && history.currentIntent) {
+    intent = history.currentIntent as IntentType;
+  }
+
+  const numberMatch = userText.match(/(\d+)/);
+  const quantity = numberMatch ? parseInt(numberMatch[1], 10) : null;
+
+  const current: Partial<IntentResult> = {
+    intent,
+    quantity,
+    rawText: userText,
+  };
+
+  return mergeSlots(history, current, userText);
+}
+
+export async function recognizeIntent(input: LLMInput): Promise<IntentResult> {
+  const userText = [input.userText, input.asrText].filter(Boolean).join(' ');
+  const hasImage = !!(input.barcode || input.qrcode || input.ocrTexts.length > 0);
+  const hasVoice = !!input.asrText;
+  const hasText = !!input.userText;
+
+  if (!LLM_API_URL || LLM_MOCK) {
+    console.log('[LLM] Running in mock mode');
+    await new Promise(resolve => setTimeout(resolve, 800));
+    
+    const mockResults: IntentResult[] = [
+      {
+        intent: 'stock_in',
+        productCode: input.barcode || '6954767410388',
+        productName: '农夫山泉',
+        quantity: 5,
+        unit: '瓶',
+        rawText: userText,
+        source: { image: hasImage, voice: hasVoice, text: hasText },
+        missingSlots: [],
+        needFollowUp: false,
+        followUpQuestion: '',
+        confidence: 0.95,
+      },
+      {
+        intent: 'new_product',
+        productCode: input.barcode || '123456789',
+        productName: '可口可乐',
+        quantity: null,
+        unit: '瓶',
+        rawText: userText,
+        source: { image: hasImage, voice: hasVoice, text: hasText },
+        missingSlots: [],
+        needFollowUp: false,
+        followUpQuestion: '',
+        confidence: 0.9,
+      },
+      {
+        intent: 'stock_out',
+        productCode: input.barcode || '6954767410388',
+        productName: '农夫山泉',
+        quantity: 3,
+        unit: '瓶',
+        rawText: userText,
+        source: { image: hasImage, voice: hasVoice, text: hasText },
+        missingSlots: [],
+        needFollowUp: false,
+        followUpQuestion: '',
+        confidence: 0.92,
+      },
+    ];
+
+    if (hasImage && !input.sessionState.productCode) {
+      return mockResults[0];
+    }
+
+    const intentMatch = userText.match(/(入库|出库|新增|创建)/);
+    if (intentMatch) {
+      if (intentMatch[1] === '入库') return mockResults[0];
+      if (intentMatch[1] === '出库') return mockResults[2];
+      if (intentMatch[1] === '新增' || intentMatch[1] === '创建') return mockResults[1];
+    }
+
+    return mockResults[0];
+  }
+
+  try {
+    const userMessage = buildUserMessage(input);
+
+    console.log('[LLM] Using OpenAI client with model:', LLM_MODEL);
+
+    const messages: any[] = [
+      { role: 'system', content: SYSTEM_PROMPT },
+    ];
+
+    if (input.imageUrl) {
+      messages.push({
+        role: 'user',
+        content: [
+          { type: 'text', text: userMessage + '\n\n请识别图片中的商品信息，包括：商品名称、单位（个/瓶/箱等）。如果图片中有文字，请提取出来。' },
+          { type: 'image_url', image_url: { url: input.imageUrl } }
+        ]
+      });
+    } else {
+      messages.push({ role: 'user', content: userMessage });
+    }
+
+    const response = await openai.chat.completions.create({
+      model: LLM_MODEL,
+      messages: messages,
+      temperature: 0.1,
+      max_tokens: 2000,
+    });
+
+    const geminiText = response.choices?.[0]?.message?.content || '';
+    console.log('[LLM] Gemini response:', geminiText);
+
+    try {
+      const parsed = parseGeminiResponse(geminiText);
+      console.log('[LLM] parsed response:', parsed);
+      const merged = mergeSlots(input.sessionState, parsed, userText);
+      console.log('[LLM] merged result:', merged);
+      return merged;
+    } catch (parseError) {
+      console.error('[LLM] Parse error:', parseError);
+      return fallbackParse(userText, input.sessionState);
+    }
+  } catch (error: any) {
+    console.error('[LLM] Error:', error.message);
+    if (error.response) {
+      console.error('[LLM] Response status:', error.response.status);
+      console.error('[LLM] Response data:', error.response.data);
+    } else if (error.code) {
+      console.error('[LLM] Error code:', error.code);
+    }
+    return fallbackParse(userText, input.sessionState);
+  }
+}
