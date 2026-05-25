@@ -51,7 +51,7 @@ async function getAliyunToken(): Promise<string> {
   };
 
   try {
-    const result = await client.request('CreateToken', params, requestOption);
+    const result = await client.request('CreateToken', params, requestOption) as any;
     console.log('[Token] CreateToken result:', JSON.stringify(result, null, 2));
 
     const token = result?.Token?.Id || result?.Token?.id || result?.token || null;

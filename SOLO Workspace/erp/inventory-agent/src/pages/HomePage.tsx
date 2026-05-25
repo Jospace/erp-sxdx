@@ -22,19 +22,18 @@ export default function HomePage() {
   const [status, setStatus] = useState<ProcessStatus>('idle');
   const [showUploadOptions, setShowUploadOptions] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
-  const [needFollowUp, setNeedFollowUp] = useState(false);
-  const [followUpQuestion, setFollowUpQuestion] = useState('');
-  
+
   const { toast, showToast, hideToast } = useToast();
-  const { 
-    session, 
-    processNewInput, 
-    answerFollowUp, 
+  const {
+    session,
+    processNewInput,
+    answerFollowUp,
     resetSession,
     addMessage,
     addConfirmMessage,
+    setSlotsFromLLM,
   } = useSessionState();
-  
+
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -55,22 +54,12 @@ export default function HomePage() {
 
   const processInput = useCallback(async (asr: string, text: string, overrideImageResult?: ImageRecognitionResult) => {
     const finalImageResult = overrideImageResult || imageResult;
-    
-    // 追问场景下，校验条形码格式
-    if (needFollowUp && asr) {
-      const digitsOnly = asr.replace(/\D/g, '');
-      if (digitsOnly.length > 0 && digitsOnly.length !== 13) {
-        addMessage('assistant', '条形码格式不符合要求，请输入13位数字的条形码（如：1234567890123）');
-        setStatus('idle');
-        return;
-      }
-    }
-    
+
     setStatus('intent_recognizing');
 
     // 检查图片是否识别出条码
     const hasBarcodeFromImage = !!finalImageResult.barcode;
-    
+
     let base64Image: string | undefined;
     // 只有当图片没有识别出条码时，才传给LLM进行视觉分析
     if (imagePreview && imagePreview.startsWith('blob:') && !hasBarcodeFromImage) {
@@ -83,17 +72,15 @@ export default function HomePage() {
 
     try {
       console.log('[HomePage] Calling recognizeIntent with imageUrl:', !!base64Image, 'barcode:', finalImageResult.barcode);
-      
+
       // 先检查是否应该兜底
       const invalidKeywords = ['周杰伦', '演唱会', '电影', '机票', '火车票', '酒店', '外卖', '快递'];
       if (invalidKeywords.some(k => text.toLowerCase().includes(k.toLowerCase()))) {
         setStatus('idle');
-        setNeedFollowUp(false);
-        setFollowUpQuestion('');
         addMessage('assistant', '抱歉，您问的问题目前无法回答。我可以帮您：\n• 新增商品 - 上传图片或语音识别添加新产品\n• 入库/出库 - 管理库存数量\n\n请告诉我您需要做什么？');
         return;
       }
-      
+
       const result = await recognizeIntent({
         userText: text,
         asrText: asr,
@@ -106,23 +93,30 @@ export default function HomePage() {
           currentIntent: session.currentIntent,
         },
       });
-      
+
       const source = {
         image: !!(finalImageResult.barcode || finalImageResult.qrcode || finalImageResult.ocrText.length > 0),
         voice: !!asr,
         text: !!text,
       };
       result.source = source;
-      
+
       processNewInput(asr, text, finalImageResult, result);
-      
+
+      // 处理无法识别的意图
+      if (!result.intent || result.intent === 'fallback' || !['new_product', 'stock_in', 'stock_out', 'query_stock'].includes(result.intent)) {
+        setStatus('idle');
+        addMessage('assistant', '抱歉，我没有理解您的意思。我可以帮您：\n• 新增商品 - 添加新产品到系统\n• 入库 - 商品入库\n• 出库 - 商品出库\n\n请告诉我您需要做什么？');
+        return;
+      }
+
       const llmSlots = result.slots || {};
       let hasProductName = (llmSlots.productName || result.productName);
       let hasProductCode = (llmSlots.productCode || result.productCode);
-      
+
       let finalQuantity = llmSlots.quantity ?? result.quantity ?? session.slots.quantity;
       const userUnit = llmSlots.unit || result.unit || '';
-      
+
       if (finalQuantity === undefined || finalQuantity === null) {
         finalQuantity = 10;
       }
@@ -132,7 +126,7 @@ export default function HomePage() {
         const hasProductCode = (llmSlots.productCode || result.productCode);
         const hasProductName = (llmSlots.productName || result.productName);
         const hasUnit = (llmSlots.unit || result.unit);
-        
+
         const actualMissingSlots = missingSlots.filter((s: string) => {
           if (s === 'productCode' && hasProductCode) return false;
           if (s === 'productName' && hasProductName) return false;
@@ -152,24 +146,21 @@ export default function HomePage() {
             question = `请提供${missingText}`;
           }
           addMessage('assistant', question);
-          setNeedFollowUp(true);
-          setFollowUpQuestion(question);
           setStatus('idle');
         } else {
-          setNeedFollowUp(false);
-          setFollowUpQuestion('');
           addConfirmMessage({
             intent: result.intent,
             slots: (result.slots || llmSlots) as SlotData,
           });
+          setStatus('ready_to_confirm');
         }
-      } else if ((result.intent === 'stock_in' || result.intent === 'stock_out') && (hasProductName || hasProductCode)) {
+      } else if (result.intent === 'stock_in' || result.intent === 'stock_out') {
         const intent = result.intent;
         let productName = llmSlots.productName || result.productName || '';
         let productCode = llmSlots.productCode || result.productCode || '';
-        
+
         let finalUnit = userUnit || '个';
-        
+
         const currentSlots = {
           ...session.slots,
           productName: productName || llmSlots.productName || result.productName,
@@ -180,7 +171,15 @@ export default function HomePage() {
           purchasePrice: llmSlots.purchasePrice || session.slots.purchasePrice,
           salePrice: llmSlots.salePrice || session.slots.salePrice,
         };
-        
+
+        // 入库/出库必须要有条码，否则追问用户
+        if (!productCode) {
+          addMessage('assistant', `请提供"${productName || '该商品'}"的条码，您可以：\n1. 输入13位数字条码\n2. 上传商品条码图片`);
+          setSlotsFromLLM(currentSlots, ['productCode'], true, '请提供商品条码');
+          setStatus('idle');
+          return;
+        }
+
         if (currentSlots.productName || currentSlots.productCode) {
           addConfirmMessage({
             intent: intent,
@@ -194,7 +193,7 @@ export default function HomePage() {
       showToast('意图识别失败', 'error');
       setStatus('idle');
     }
-  }, [imageResult, processNewInput, showToast, imagePreview, needFollowUp, session.currentIntent, session.slots]);
+  }, [imageResult, processNewInput, showToast, imagePreview, session.currentIntent, session.slots, addMessage, addConfirmMessage, setSlotsFromLLM]);
 
   const handleImageUpload = async (file: File) => {
     const preview = URL.createObjectURL(file);
@@ -217,10 +216,10 @@ export default function HomePage() {
       }
     } else {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ 
+        const stream = await navigator.mediaDevices.getUserMedia({
           audio: true
         });
-        
+
         let mimeType = 'audio/webm;codecs=opus';
         if (!MediaRecorder.isTypeSupported(mimeType)) {
           mimeType = 'audio/webm';
@@ -228,7 +227,7 @@ export default function HomePage() {
             mimeType = '';
           }
         }
-        
+
         const options = mimeType ? { mimeType } : undefined;
         const mediaRecorder = new MediaRecorder(stream, options);
         mediaRecorderRef.current = mediaRecorder;
@@ -243,10 +242,10 @@ export default function HomePage() {
         mediaRecorder.onstop = async () => {
           const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
           setStatus('asr_recognizing');
-          
+
           try {
             let currentImageResult = { ...imageResult };
-            
+
             if (imageFile) {
               try {
                 const { barcodeResult, ocrResult } = await analyzeImage(imageFile);
@@ -260,10 +259,10 @@ export default function HomePage() {
                 console.error('Image recognition failed:', error);
               }
             }
-            
+
             const text = await speechToText(audioBlob);
             setAsrText(text);
-            
+
             if (text) {
               const userText = text;
               if (imagePreview) {
@@ -272,9 +271,10 @@ export default function HomePage() {
               } else {
                 addMessage('user', userText, undefined);
               }
-              await processInput(text, manualText);
+              // 传入识别后的图片结果
+              await processInput(text, manualText, currentImageResult);
             }
-            
+
             setImageFile(null);
             setImagePreview('');
             setImageResult({ barcode: '', qrcode: '', ocrText: [] });
@@ -296,33 +296,21 @@ export default function HomePage() {
 
   const handleTextSubmit = async () => {
     const currentIsProcessing = status === 'asr_recognizing' || status === 'image_recognizing' || status === 'intent_recognizing' || status === 'submitting';
-    
+
     if (currentIsProcessing) {
       console.log('[HomePage] Already processing, ignoring duplicate call');
       return;
     }
-    
+
     console.log('[HomePage] handleTextSubmit called', { manualText, asrText, imageFile: !!imageFile });
-    
+
     if (!manualText.trim() && !asrText && !imageFile) {
       showToast('请输入文字、语音或上传图片', 'warning');
       return;
     }
-    
+
     const userText = manualText.trim() || asrText;
-    
-    // 追问场景下，校验条形码格式
-    if (needFollowUp && userText) {
-      const digitsOnly = userText.replace(/\D/g, '');
-      if (digitsOnly.length !== 13) {
-        setStatus('idle');
-        addMessage('assistant', '条形码格式不符合要求，请输入13位数字的条形码（如：1234567890123）');
-        setManualText('');
-        return;
-      }
-      console.log('[HomePage] Valid 13-digit barcode:', digitsOnly);
-    }
-    
+
     if (imageFile && userText) {
       addMessage('user', userText, undefined);
       addMessage('user', '[图片]', imagePreview || undefined);
@@ -331,39 +319,167 @@ export default function HomePage() {
     } else {
       addMessage('user', userText || '[图片]', undefined);
     }
-    
+
     setManualText('');
-    
+
     if (imageFile) {
       console.log('[HomePage] Processing image...');
       setStatus('image_recognizing');
       try {
         const { barcodeResult, ocrResult } = await analyzeImage(imageFile);
         console.log('[HomePage] analyzeImage result:', barcodeResult, ocrResult);
-        
+
         const newImageResult = {
           barcode: barcodeResult.barcode,
           qrcode: barcodeResult.qrcode,
           ocrText: ocrResult.texts,
         };
-        
+
         setImageResult(newImageResult);
-        
+
         setImageFile(null);
         setImagePreview('');
-        
+
         await processInput(asrText, manualText, newImageResult);
         return;
       } catch (error) {
         console.error('Image recognition failed:', error);
       }
     }
-    
+
     await processInput(asrText, manualText, imageResult);
   };
 
   const handleFollowUpSubmit = async (answer: string) => {
+    // 添加用户消息
+    addMessage('user', answer);
+
+    // 更新 session 中的 slots
     answerFollowUp(answer);
+
+    // 获取当前 session 的 slots（answerFollowUp 已经更新了 session）
+    // 注意：React state 更新是异步的，我们直接计算新的 slots
+    const digitsOnly = answer.replace(/\D/g, '');
+    const isBarcode = digitsOnly.length === 13;
+
+    // 构建更新后的 slots
+    const updatedSlots: SlotData = {
+      ...session.slots,
+    };
+
+    // 根据当前追问的类型，设置对应的 slot
+    if (session.followUpQuestion.includes('商品名称') && !updatedSlots.productName) {
+      updatedSlots.productName = answer;
+    } else if (session.followUpQuestion.includes('条码') && !updatedSlots.productCode && isBarcode) {
+      updatedSlots.productCode = digitsOnly;
+    } else if (session.followUpQuestion.includes('单位') && !updatedSlots.unit) {
+      updatedSlots.unit = answer;
+    } else if (session.followUpQuestion.includes('数量') && updatedSlots.quantity === undefined) {
+      updatedSlots.quantity = parseInt(answer) || 0;
+    }
+
+    // 如果用户输入的是13位数字，认为是条码
+    if (!updatedSlots.productCode && isBarcode) {
+      updatedSlots.productCode = digitsOnly;
+    }
+
+    // 检查入库/出库是否信息完整
+    const isStockIntent = session.currentIntent === 'stock_in' || session.currentIntent === 'stock_out';
+    const isNewProduct = session.currentIntent === 'new_product';
+    const hasProductName = !!updatedSlots.productName;
+    const hasProductCode = !!updatedSlots.productCode;
+    const hasQuantity = updatedSlots.quantity !== undefined && updatedSlots.quantity !== null;
+    const hasUnit = !!updatedSlots.unit;
+
+    console.log('[handleFollowUpSubmit] Checking:', {
+      intent: session.currentIntent,
+      isStockIntent,
+      isNewProduct,
+      hasProductName,
+      hasProductCode,
+      hasQuantity,
+      hasUnit,
+      productCode: updatedSlots.productCode,
+    });
+
+    if (isStockIntent && hasProductName && hasProductCode && hasQuantity) {
+      // 信息完整，直接调用入库/出库接口
+      setStatus('submitting');
+
+      const type = session.currentIntent === 'stock_in' ? 'in' : 'out';
+      const productCode = updatedSlots.productCode || '';
+      const quantity = Number(updatedSlots.quantity) || 0;
+      const unit = updatedSlots.unit || '个';
+      const productName = updatedSlots.productName || '';
+      const unitPrice = updatedSlots.price ? String(updatedSlots.price) : undefined;
+
+      try {
+        const result = await submitStockInOut(type, productCode, quantity, unit, productName, unitPrice);
+        const successMsg = session.currentIntent === 'stock_in' ? '入库成功' : '出库成功';
+
+        if (result.success) {
+          showToast(result.message || successMsg, 'success');
+          addMessage('assistant', `${successMsg}！商品: ${productName}, 数量: ${quantity}${unit}`);
+          resetSession(false);
+        } else {
+          showToast(result.message || '提交失败', 'error');
+          if (result.code === 8000026) {
+            if (session.currentIntent === 'stock_in') {
+              addMessage('assistant', `${result.message}\n\n该商品尚未录入系统，您可以尝试说"新增商品"来添加该商品后再入库。`);
+            } else {
+              addMessage('assistant', `${result.message}\n\n该商品尚未录入系统，无法出库。请先新增商品。`);
+            }
+          } else {
+            addMessage('assistant', `${result.message}`);
+          }
+        }
+      } catch (error) {
+        showToast('提交失败', 'error');
+        addMessage('assistant', '提交失败，请稍后重试');
+      } finally {
+        setStatus('idle');
+      }
+    } else if (isNewProduct && hasProductName && hasProductCode && hasUnit) {
+      // 新增商品信息完整，直接调用新增商品接口
+      setStatus('submitting');
+
+      const productName = updatedSlots.productName || '';
+      const productCode = updatedSlots.productCode || '';
+      const unit = updatedSlots.unit || '个';
+      const purchasePrice = updatedSlots.price ? String(updatedSlots.price) : undefined;
+      const initialStock = updatedSlots.quantity || 0;
+
+      try {
+        const erpResult = await createMaterial(productName, productCode, unit, purchasePrice, initialStock);
+
+        if (erpResult.success) {
+          const stockMsg = initialStock > 0 ? `, 初始库存: ${initialStock}${unit}` : '';
+          showToast(erpResult.message || '新增商品成功', 'success');
+          addMessage('assistant', `新增商品成功！商品: ${productName}, 条码: ${productCode}${stockMsg}`);
+          resetSession(false);
+        } else {
+          showToast(erpResult.message || '新增商品失败', 'error');
+          addMessage('assistant', `${erpResult.message || '新增商品失败'}`);
+        }
+      } catch (error) {
+        showToast('新增商品失败', 'error');
+        addMessage('assistant', '新增商品失败，请稍后重试');
+      } finally {
+        setStatus('idle');
+      }
+    } else if (isStockIntent && !hasProductCode) {
+      // 仍然没有条码，提示用户
+      addMessage('assistant', '请提供13位数字的商品条码');
+    } else if (isNewProduct && !hasProductName) {
+      // 仍然没有商品名称，提示用户
+      addMessage('assistant', '请提供商品名称');
+    } else if (isNewProduct && !hasProductCode) {
+      // 仍然没有条码，提示用户
+      addMessage('assistant', '请提供13位数字的商品条码');
+    } else if (isNewProduct && !hasUnit) {
+      // 仍然没有单位，提示用户
+      addMessage('assistant', '请提供商品单位（如：个、瓶、箱）');
+    }
   };
 
   const handleConfirm = async (overrideSlots?: SlotData) => {
@@ -389,7 +505,7 @@ export default function HomePage() {
           showToast(erpResult.message || '新增商品成功', 'success');
           addMessage('assistant', `新增商品成功！商品: ${productName}, 条码: ${productCode}${stockMsg}`);
           setStatus('idle');
-          resetSession(true);
+          resetSession(false);
         } else {
           console.log('[handleConfirm] ERP API failed:', erpResult.message);
           showToast(erpResult.message || '新增商品失败', 'error');
@@ -411,7 +527,7 @@ export default function HomePage() {
           showToast(result.message || successMsg, 'success');
           addMessage('assistant', `${successMsg}！商品: ${productName}, 数量: ${quantity}${unit}`);
           setStatus('idle');
-          resetSession(true);
+          resetSession(false);
         } else {
           showToast(result.message || '提交失败', 'error');
 
@@ -447,17 +563,6 @@ export default function HomePage() {
     setStatus('idle');
   };
 
-  useEffect(() => {
-    if (session.currentIntent && status !== 'submitting') {
-      // 如果有追问，不自动设置 ready_to_confirm
-      if (needFollowUp) {
-        return;
-      }
-      
-      setStatus('ready_to_confirm');
-    }
-  }, [session.needFollowUp, session.currentIntent, session.slots, status, needFollowUp]);
-
   const isProcessing = status === 'asr_recognizing' || status === 'image_recognizing' || status === 'intent_recognizing' || status === 'submitting';
 
   const hasValidIntent = !!(
@@ -467,11 +572,12 @@ export default function HomePage() {
       session.slots.unit) ||
     ((session.currentIntent === 'stock_in' || session.currentIntent === 'stock_out') &&
       session.slots.productName &&
+      session.slots.productCode &&
       session.slots.quantity !== undefined &&
       session.slots.quantity !== null)
   );
 
-  const showConfirm = hasValidIntent;
+  const showConfirm = hasValidIntent && status === 'ready_to_confirm';
 
   return (
     <div className="flex flex-col min-h-screen bg-[#F5F7FA]">
@@ -509,8 +615,8 @@ export default function HomePage() {
             showConfirm={showConfirm}
             isThinking={status !== 'idle' && status !== 'recording'}
             status={status}
-            needFollowUp={needFollowUp}
-            followUpQuestion={followUpQuestion}
+            needFollowUp={session.needFollowUp}
+            followUpQuestion={session.followUpQuestion}
             onSubmitFollowUp={handleFollowUpSubmit}
             onConfirm={handleConfirm}
             onModify={handleModify}
@@ -536,9 +642,9 @@ export default function HomePage() {
 
           {imagePreview && (
             <div className="relative mb-3 inline-block">
-              <img 
-                src={imagePreview} 
-                alt="预览" 
+              <img
+                src={imagePreview}
+                alt="预览"
                 className="h-12 w-12 rounded-lg object-cover border border-gray-200"
               />
               <button
@@ -588,7 +694,7 @@ export default function HomePage() {
                   </div>
                 )}
               </div>
-              
+
               <input
                 type="text"
                 value={manualText}
@@ -602,7 +708,7 @@ export default function HomePage() {
                 placeholder="入库10个可口可乐"
                 className="flex-1 h-10 px-4 bg-transparent border-none text-sm focus:outline-none"
               />
-              
+
               <div className="flex items-center gap-2">
                 <button
                   onClick={handleToggleRecording}
@@ -624,7 +730,7 @@ export default function HomePage() {
                     </svg>
                   )}
                 </button>
-                
+
                 <button
                   onClick={handleTextSubmit}
                   disabled={isProcessing || (!manualText.trim() && !asrText)}
@@ -649,7 +755,7 @@ export default function HomePage() {
                 </svg>
               </button>
             </div>
-            
+
             <div className="space-y-4">
               <div>
                 <label className="block text-sm text-[#595959] mb-2">API URL</label>
@@ -698,11 +804,11 @@ export default function HomePage() {
         </div>
       )}
 
-      <Toast 
-        message={toast.message} 
-        type={toast.type} 
-        visible={toast.visible} 
-        onClose={hideToast} 
+      <Toast
+        message={toast.message}
+        type={toast.type}
+        visible={toast.visible}
+        onClose={hideToast}
       />
     </div>
   );

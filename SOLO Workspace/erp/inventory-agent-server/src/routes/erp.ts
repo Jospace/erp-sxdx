@@ -29,7 +29,7 @@ async function loginToERP(): Promise<string> {
   if (response.data.code === 200 && response.data.data?.token) {
     cachedToken = response.data.data.token;
     console.log('[ERP Proxy] Login successful, token:', cachedToken);
-    return cachedToken;
+    return cachedToken!;
   }
 
   throw new Error('ERP登录失败: ' + JSON.stringify(response.data));

@@ -237,16 +237,13 @@ export function useSessionState(): UseSessionStateReturn {
         newSlots.quantity = parseInt(answer) || null;
       } else if (prev.missingSlots.includes('unit')) {
         newSlots.unit = answer;
+      } else if (!prev.slots.productCode && answer.replace(/\D/g, '').length === 13) {
+        // 如果当前没有条码，且用户输入了13位数字，认为是条码
+        newSlots.productCode = answer.replace(/\D/g, '');
       }
 
       const missingSlots = checkMissingSlots(prev.currentIntent, newSlots);
       const needFollowUp = missingSlots.length > 0;
-
-      addMessage('user', answer);
-
-      if (!needFollowUp) {
-        addMessage('assistant', '信息已补齐，请确认提交');
-      }
 
       return {
         ...prev,
@@ -255,7 +252,7 @@ export function useSessionState(): UseSessionStateReturn {
         needFollowUp,
       };
     });
-  }, [addMessage]);
+  }, []);
 
   const resetSession = useCallback((clearMessages = true) => {
     addedMessageKeys.clear();

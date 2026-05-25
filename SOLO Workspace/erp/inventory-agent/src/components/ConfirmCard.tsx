@@ -7,6 +7,7 @@ interface ConfirmCardProps {
   onConfirm: (updatedSlots?: SlotData) => void;
   onModify: () => void;
   isSubmitting?: boolean;
+  isSubmitted?: boolean;
 }
 
 export function ConfirmCard({
@@ -15,9 +16,13 @@ export function ConfirmCard({
   onConfirm,
   onModify,
   isSubmitting,
+  isSubmitted,
 }: ConfirmCardProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [editQuantity, setEditQuantity] = useState<number | null>(slots.quantity ?? null);
+  const [hasSubmitted, setHasSubmitted] = useState(false);
+
+  const isDisabled = isSubmitting || isSubmitted || hasSubmitted;
 
   const getIntentName = (intent: IntentType) => {
     switch (intent) {
@@ -59,6 +64,7 @@ export function ConfirmCard({
       ...slots,
       quantity: editQuantity,
     };
+    setHasSubmitted(true);
     onConfirm(updatedSlots);
     setIsEditing(false);
   };
@@ -135,33 +141,37 @@ export function ConfirmCard({
             <>
               <button
                 onClick={handleCancel}
-                className="flex-1 h-12 border border-[#E2E8F0] text-[#64748B] rounded-xl text-sm font-medium hover:bg-[#F8FAFC] transition-colors"
+                disabled={isDisabled}
+                className="flex-1 h-12 border border-[#E2E8F0] text-[#64748B] rounded-xl text-sm font-medium hover:bg-[#F8FAFC] disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
                 取消
               </button>
               <button
                 onClick={handleSave}
-                disabled={isSubmitting}
+                disabled={isDisabled}
                 className={`flex-1 h-12 ${getIntentStyle(intent)} text-white rounded-xl text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-colors`}
               >
-                {isSubmitting ? '提交中...' : '确认提交'}
+                {isSubmitting ? '提交中...' : isDisabled ? '已提交' : '确认提交'}
               </button>
             </>
           ) : (
             <>
               <button
                 onClick={handleEdit}
-                disabled={isSubmitting}
+                disabled={isDisabled}
                 className="flex-1 h-12 border border-[#E2E8F0] text-[#64748B] rounded-xl text-sm font-medium hover:bg-[#F8FAFC] disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
                 修改数量
               </button>
               <button
-                onClick={() => onConfirm(slots)}
-                disabled={isSubmitting}
+                onClick={() => {
+                  setHasSubmitted(true);
+                  onConfirm(slots);
+                }}
+                disabled={isDisabled}
                 className={`flex-1 h-12 ${getIntentStyle(intent)} text-white rounded-xl text-sm font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors`}
               >
-                {isSubmitting ? '提交中...' : '确认提交'}
+                {isSubmitting ? '提交中...' : isDisabled ? '已提交' : '确认提交'}
               </button>
             </>
           )}

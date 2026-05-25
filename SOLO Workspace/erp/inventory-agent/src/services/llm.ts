@@ -34,8 +34,13 @@ export const SYSTEM_PROMPT = `你是一个库存助手的结构化识别引擎�
 2. 语音转文字
 3. 猜测供应商主数据
 
-规则：
-- 仅支持意图：new_product、stock_in、stock_out
+意图识别规则（必须严格匹配）：
+- "新增商品"、"创建商品"、"新建商品"、"录入商品"、"建商品"、"加商品" → intent 必须是 "new_product"
+- "入库"、"入"、"增加库存"、"库存加"、"补货" → intent 必须是 "stock_in"
+- "出库"、"出"、"减少库存"、"库存减"、"发货"、"领用" → intent 必须是 "stock_out"
+- 如果用户没有明确说意图，但提供了商品信息，根据上下文判断
+
+槽位规则：
 - productCode 优先使用条码/二维码结果
 - supplierId 和 supplierName 不是一期必填，禁止自行猜测
 - quantity 对 stock_in / stock_out / new_product 都有效
@@ -52,7 +57,7 @@ export const SYSTEM_PROMPT = `你是一个库存助手的结构化识别引擎�
 - 不要输出代码块
 
 重要：JSON字段必须使用以下驼峰命名：
-- intent: 意图类型
+- intent: 意图类型（只能是 new_product、stock_in、stock_out 之一）
 - productCode: 商品条码
 - productName: 商品名称  
 - quantity: 数量
@@ -66,8 +71,11 @@ export const SYSTEM_PROMPT = `你是一个库存助手的结构化识别引擎�
 - productCode（商品条码）是入库/出库的必填字段，必须通过用户输入或条码图片获取
 - 如果用户只提供了商品名称但没有提供条码，必须将 productCode 留空，并在 missingSlots 中包含 "productCode"
 - 不要编造或猜测条码，只能使用用户明确提供的条码信息
+- 当用户说"新增商品"时，intent 必须是 "new_product"，不要返回空字符串
 
 示例输出：
+{"intent":"new_product","productCode":"1234567890123","productName":"苹果","quantity":8,"unit":"个","missingSlots":[],"needFollowUp":false,"followUpQuestion":"","slots":{"productCode":"1234567890123","productName":"苹果","quantity":8,"unit":"个"}}
+
 {"intent":"stock_in","productCode":"","productName":"可口可乐","quantity":9,"unit":"个","missingSlots":["productCode"],"needFollowUp":true,"followUpQuestion":"请提供可口可乐的商品条码或上传条码图片","slots":{"productCode":"","productName":"可口可乐","quantity":9,"unit":"个"}}`;
 
 export interface LLMInput {
@@ -280,6 +288,12 @@ function parseGeminiResponse(text: string): Partial<IntentResult> {
     };
     
     console.log('[LLM] parsed result:', result);
+    
+    // 如果解析结果没有意图，抛出错误让 fallback 处理
+    if (!result.intent) {
+      throw new Error('No intent found in parsed result');
+    }
+    
     return result;
   } catch (e) {
     console.error('[LLM] parseGeminiResponse error:', e);
@@ -291,14 +305,16 @@ function fallbackParse(userText: string, history: SlotData & { currentIntent?: I
   const lowerText = userText.toLowerCase();
   let intent: IntentType = '';
 
-  if (lowerText.includes('新增商品') || lowerText.includes('创建商品') || lowerText.includes('新建') || 
-      lowerText.includes('录入商品') || lowerText.includes('建商品')) {
+  // 新增商品相关关键词
+  if (lowerText.includes('新增商品') || lowerText.includes('创建商品') || lowerText.includes('新建商品') || 
+      lowerText.includes('录入商品') || lowerText.includes('建商品') || lowerText.includes('加商品') ||
+      lowerText.includes('新增') || lowerText.includes('创建') || lowerText.includes('新建')) {
     intent = 'new_product';
-  } else if (lowerText.includes('入库') || lowerText.includes('入') || lowerText.includes('增加库存') || 
-             lowerText.includes('库存加') || lowerText.includes('加') || lowerText.includes('补货')) {
+  } else if (lowerText.includes('入库') || lowerText.includes('增加库存') || 
+             lowerText.includes('库存加') || lowerText.includes('补货')) {
     intent = 'stock_in';
-  } else if (lowerText.includes('出库') || lowerText.includes('出') || lowerText.includes('减少库存') || 
-             lowerText.includes('库存减') || lowerText.includes('减') || lowerText.includes('发货') || lowerText.includes('领用')) {
+  } else if (lowerText.includes('出库') || lowerText.includes('减少库存') || 
+             lowerText.includes('库存减') || lowerText.includes('发货') || lowerText.includes('领用')) {
     intent = 'stock_out';
   }
 
@@ -306,12 +322,33 @@ function fallbackParse(userText: string, history: SlotData & { currentIntent?: I
     intent = history.currentIntent as IntentType;
   }
 
+  // 提取数量
   const numberMatch = userText.match(/(\d+)/);
   const quantity = numberMatch ? parseInt(numberMatch[1], 10) : null;
+
+  // 提取商品名称（在"新增商品"后面的文字）
+  let productName = '';
+  let productCode = '';
+  
+  if (intent === 'new_product') {
+    // 尝试匹配 "新增商品 苹果 2个 条码1234567890123"
+    const nameMatch = userText.match(/(?:新增商品|创建商品|新建商品)\s+([^\d\s][^\d]*?)(?:\s+\d|\s+条码|$)/);
+    if (nameMatch) {
+      productName = nameMatch[1].trim();
+    }
+    
+    // 尝试匹配条码
+    const codeMatch = userText.match(/条码\s*(\d{13})/) || userText.match(/(\d{13})/);
+    if (codeMatch) {
+      productCode = codeMatch[1];
+    }
+  }
 
   const current: Partial<IntentResult> = {
     intent,
     quantity,
+    productName: productName || undefined,
+    productCode: productCode || undefined,
     rawText: userText,
   };
 
