@@ -18,8 +18,6 @@ interface ChatPanelProps {
 
 export function ChatPanel({
   messages,
-  currentIntent,
-  slots,
   showConfirm,
   isThinking,
   status,

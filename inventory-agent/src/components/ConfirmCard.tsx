@@ -14,7 +14,6 @@ export function ConfirmCard({
   intent,
   slots,
   onConfirm,
-  onModify,
   isSubmitting,
   isSubmitted,
 }: ConfirmCardProps) {

@@ -44,28 +44,8 @@ export function useSessionState(): UseSessionStateReturn {
     messages: [],
   });
 
-  let messageCounter = 0;
-  const addedMessageKeys = new Set<string>();
-
   function getTimestamp(): string {
     return new Date().toISOString();
-  }
-
-  function getMessageKey(role: string, content: string): string {
-    return `${role}:${content}`;
-  }
-
-  function getIntentName(intent: IntentType): string {
-    switch (intent) {
-      case 'new_product':
-        return '新增商品';
-      case 'stock_in':
-        return '入库';
-      case 'stock_out':
-        return '出库';
-      default:
-        return '未知';
-    }
   }
 
   const addMessage = useCallback((role: ChatMessage['role'], content: string, imageUrl?: string) => {
@@ -261,8 +241,6 @@ export function useSessionState(): UseSessionStateReturn {
   }, []);
 
   const resetSession = useCallback((clearMessages = true) => {
-    addedMessageKeys.clear();
-    messageCounter = 0;
     setSession(prev => ({
       ...prev,
       currentIntent: '' as IntentType,
