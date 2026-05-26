@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useEffect } from 'react';
+import { useState, useRef, useCallback } from 'react';
 import { speechToText } from '../services/asr';
 import { analyzeImage } from '../services/vision';
 import { recognizeIntent } from '../services/llm';
@@ -104,15 +104,13 @@ export default function HomePage() {
       processNewInput(asr, text, finalImageResult, result);
 
       // 处理无法识别的意图
-      if (!result.intent || result.intent === 'fallback' || !['new_product', 'stock_in', 'stock_out', 'query_stock'].includes(result.intent)) {
+      if (!result.intent || !['new_product', 'stock_in', 'stock_out', 'query_stock'].includes(result.intent)) {
         setStatus('idle');
         addMessage('assistant', '抱歉，我没有理解您的意思。我可以帮您：\n• 新增商品 - 添加新产品到系统\n• 入库 - 商品入库\n• 出库 - 商品出库\n\n请告诉我您需要做什么？');
         return;
       }
 
       const llmSlots = result.slots || {};
-      let hasProductName = (llmSlots.productName || result.productName);
-      let hasProductCode = (llmSlots.productCode || result.productCode);
 
       let finalQuantity = llmSlots.quantity ?? result.quantity ?? session.slots.quantity;
       const userUnit = llmSlots.unit || result.unit || '';

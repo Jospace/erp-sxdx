@@ -75,8 +75,8 @@ export function useSessionState(): UseSessionStateReturn {
   }, []);
 
   const processNewInput = useCallback((
-    asrText: string,
-    manualText: string,
+    _asrText: string,
+    _manualText: string,
     imageResult: ImageRecognitionResult,
     intentResult: IntentResult
   ) => {
@@ -85,7 +85,7 @@ export function useSessionState(): UseSessionStateReturn {
     setSession(prev => {
       let newIntent: IntentType = intentResult.intent || '' as IntentType;
       // 新的请求：只继承单位，商品名称和条码必须本次提供
-      let newSlots = {
+      let newSlots: SlotData = {
         ...prev.slots,
         productCode: '',
         productName: '',
@@ -104,7 +104,9 @@ export function useSessionState(): UseSessionStateReturn {
           newSlots.productCode = intentResult.slots.productCode;
         }
         if (intentResult.slots.productName != null) newSlots.productName = intentResult.slots.productName;
-        if (intentResult.slots.quantity != null && intentResult.slots.quantity !== undefined) newSlots.quantity = intentResult.slots.quantity;
+        if (intentResult.slots.quantity != null && intentResult.slots.quantity !== undefined) {
+          newSlots = { ...newSlots, quantity: intentResult.slots.quantity };
+        }
         if (intentResult.slots.unit != null) newSlots.unit = intentResult.slots.unit;
       }
 
@@ -120,7 +122,7 @@ export function useSessionState(): UseSessionStateReturn {
       }
 
       if (intentResult.quantity !== null && intentResult.quantity !== undefined) {
-        newSlots.quantity = intentResult.quantity;
+        newSlots = { ...newSlots, quantity: intentResult.quantity };
       }
 
       if (intentResult.unit) {
@@ -140,8 +142,6 @@ export function useSessionState(): UseSessionStateReturn {
         newSlots.warehouseName = intentResult.warehouseName;
       }
 
-      const userText = [asrText, manualText].filter(Boolean).join(' | ');
-      
       // 兜底策略：无法识别意图时返回提示
       const validIntents = ['new_product', 'stock_in', 'stock_out', 'query_stock'];
       
@@ -182,9 +182,9 @@ export function useSessionState(): UseSessionStateReturn {
     });
   }, [addMessage]);
 
-  const updateSlot = useCallback((slotName: keyof SlotData, value: any) => {
+  const updateSlot = useCallback((key: string, value: string | number) => {
     setSession(prev => {
-      const newSlots = mergeSlotsUtil(prev.slots, { [slotName]: value });
+      const newSlots = mergeSlotsUtil(prev.slots, { [key]: value });
       const missingSlots = prev.currentIntent ? checkMissingSlots(prev.currentIntent, newSlots) : [];
       const needFollowUp = missingSlots.length > 0;
       const followUpQuestion = needFollowUp 

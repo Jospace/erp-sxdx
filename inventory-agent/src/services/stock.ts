@@ -3,16 +3,7 @@ import type { ProductInfo, IntentResult } from '../types';
 
 const API_BASE = '/api';
 
-const ERP_API_URL = 'http://8.140.249.32:35879/jshERP-boot';
-const ERP_TOKEN = '62284a6fd64849aabf8e18d3d9c008cd_63';
-
 const FIXED_DEPOT_ID = 14;
-
-const PRICE_MAP: Record<string, number> = {
-  '可口可乐': 3,
-  '康师傅冰红茶': 4,
-  '百事可乐': 2,
-};
 
 export const PRODUCT_PRICE_MAP: Record<string, { purchasePrice: number; salePrice: number; barCode: string }> = {
   '可口可乐': { purchasePrice: 4, salePrice: 4, barCode: '6954767410388' },

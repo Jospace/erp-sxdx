@@ -1,4 +1,3 @@
-import axios from 'axios';
 import { OpenAI } from 'openai';
 import type { IntentResult, IntentType, SlotData } from '../types';
 
