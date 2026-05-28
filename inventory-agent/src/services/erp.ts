@@ -1,6 +1,6 @@
 import axios from 'axios';
 
-const API_BASE_URL = import.meta.env.VITE_ASR_API_URL?.replace('/api/asr/transcribe', '') || 'http://localhost:3001';
+const API_BASE_URL = import.meta.env.VITE_ASR_API_URL?.replace('/api/asr/transcribe', '') || '';
 
 export async function createMaterial(
   productName: string,

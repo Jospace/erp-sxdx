@@ -1,6 +1,6 @@
 import axios from 'axios';
 
-const ASR_API_URL = import.meta.env.VITE_ASR_API_URL || 'http://localhost:3001/api/asr/transcribe';
+const ASR_API_URL = import.meta.env.VITE_ASR_API_URL || '/api/asr/transcribe';
 const ASR_MOCK = import.meta.env.VITE_ASR_MOCK === 'true';
 
 export function getAsrMockStatus(): boolean {

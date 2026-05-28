@@ -3,6 +3,12 @@ import type { OcrDetectResult } from '../types/vision';
 const VISION_MOCK = import.meta.env.VITE_VISION_MOCK === 'true';
 const OCR_MOCK = import.meta.env.VITE_OCR_MOCK === 'true';
 const OCR_MODE = import.meta.env.VITE_OCR_MODE || 'local';
+const TESSERACT_OPTIONS = {
+  workerPath: '/tesseract/worker.min.js',
+  corePath: '/tesseract/core',
+  langPath: '/tesseract/lang',
+  gzip: true,
+};
 
 export function getOcrMockStatus(): boolean {
   return OCR_MOCK;
@@ -80,6 +86,7 @@ export async function detectOcrText(file: File): Promise<OcrDetectResult> {
     }
 
     const result = await Tesseract.recognize(file, 'chi_sim+eng', {
+      ...TESSERACT_OPTIONS,
       logger: (m: any) => {
         if (m.status === 'recognizing text') {
           console.log(`[OCR] Progress: ${Math.round(m.progress * 100)}%`);
@@ -109,7 +116,7 @@ export async function detectOcrText(file: File): Promise<OcrDetectResult> {
 }
 
 export async function detectOcrTextByApi(file: File): Promise<OcrDetectResult> {
-  const API_URL = import.meta.env.VITE_OCR_API_URL || 'http://localhost:3001/api/ocr/recognize';
+  const API_URL = import.meta.env.VITE_OCR_API_URL || '/api/ocr/recognize';
   
   try {
     const formData = new FormData();

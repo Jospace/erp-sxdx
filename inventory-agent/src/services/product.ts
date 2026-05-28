@@ -5,7 +5,7 @@ import type { IntentResult } from '../types';
 const PRODUCT_API_URL = import.meta.env.VITE_CREATE_PRODUCT_API_URL || '';
 const PRODUCT_MOCK = import.meta.env.VITE_CREATE_PRODUCT_API_URL ? false : true;
 
-const ERP_API_URL = 'http://localhost:3001/api/erp';
+const ERP_API_URL = '/api/erp';
 const ERP_TOKEN = '62284a6fd64849aabf8e18d3d9c008cd_63';
 
 export function getProductMockStatus(): boolean {
