@@ -204,13 +204,16 @@ export async function queryProductByName(name: string): Promise<ProductInfo[]> {
   try {
     const response = await axios.get(`${ERP_PROXY_URL}/material/list`, {
       params: {
-        keyword: name,
+        search: JSON.stringify({
+          materialParam: name,
+        }),
         pageSize: 20,
         currentPage: 1,
       },
       headers: {
         'Content-Type': 'application/json',
       },
+      timeout: 5000,
     });
 
     console.log('[queryProductByName] Response:', response.data);

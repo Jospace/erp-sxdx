@@ -1,6 +1,6 @@
 import { OpenAI } from 'openai';
 import { detectBarcode } from '../utils/barcode';
-import { scoreProductMatch } from '../utils/productMatching';
+import { collectSearchTerms, rankProductInfos, scoreProductMatch } from '../utils/productMatching';
 import { queryProductByBarcode, queryProductByName, queryProductMock } from './material';
 import type { ProductInfo } from '../types';
 
@@ -43,7 +43,7 @@ function fileToBase64(file: File): Promise<string> {
 function normalizeText(value: string): string {
   return (value || '')
     .replace(/[\r\n\t]+/g, ' ')
-    .replace(/[闁挎稑琚埀顒€鍋婄槐?|]+/g, ' ')
+    .replace(/[|]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -74,7 +74,7 @@ function inferNameFromRawText(rawText: string): string {
   if (!normalized) return '';
 
   const candidates = normalized
-    .split(/[\s,/|()[\]{}<>:闁挎稒鐔槐婵嬪Υ閸岋妇骞?]+/)
+    .split(/[\s,/|()[\]{}<>:]+/)
     .map((token) => token.trim())
     .filter(Boolean)
     .filter((token) => token.length >= 2)
@@ -91,36 +91,9 @@ function inferNameFromRawText(rawText: string): string {
   return [...candidates].sort((a, b) => b.length - a.length)[0];
 }
 
-
-function collectQueries(name: string, rawText: string): string[] {
-  const set = new Set<string>();
-  const push = (value: string) => {
-    const normalized = normalizeText(value);
-    if (normalized && (isLikelyProductName(normalized) || normalized.length <= 2)) {
-      set.add(normalized);
-    }
-  };
-
-  push(name);
-  push(rawText);
-
-  for (const part of rawText.split(/[\n,闁挎稑琚埀顒€鍋婄槐?]+/)) {
-    push(part);
-  }
-
-  if (name.length <= 2) {
-    for (const ch of name) {
-      if (/\S/.test(ch)) {
-        set.add(ch);
-      }
-    }
-  }
-
-  return Array.from(set).slice(0, 8);
-}
-
 function dedupeCandidates(candidates: ProductMatchCandidate[]): ProductMatchCandidate[] {
   const map = new Map<string, ProductMatchCandidate>();
+
   for (const candidate of candidates) {
     const key = candidate.id || candidate.barCode || candidate.name;
     const existing = map.get(key);
@@ -129,7 +102,7 @@ function dedupeCandidates(candidates: ProductMatchCandidate[]): ProductMatchCand
     }
   }
 
-  return Array.from(map.values()).sort((a, b) => b.similarity - a.similarity);
+  return Array.from(map.values());
 }
 
 async function getProductsByQuery(query: string): Promise<ProductInfo[]> {
@@ -155,7 +128,28 @@ async function findCandidatesByQueries(queries: string[]): Promise<ProductMatchC
     }
   }
 
-  return dedupeCandidates(allCandidates).slice(0, 5);
+  const deduped = dedupeCandidates(allCandidates);
+  const ranked = rankProductInfos(queries[0] || '', deduped, queries.join(' ')).slice(0, 5);
+
+  console.log('[ImageProcess] ERP candidate hits:', {
+    queries,
+    resultCount: ranked.length,
+    names: ranked.map((item) => item.name),
+  });
+
+  return ranked.map((product) => {
+    const existing = deduped.find((item) => {
+      const key = item.id || item.barCode || item.name;
+      const productKey = product.id || product.barCode || product.name;
+      return key === productKey;
+    });
+
+    return {
+      ...product,
+      similarity: existing?.similarity ?? scoreProductMatch(queries[0] || '', product.name, queries.join(' ')),
+      matchedQuery: existing?.matchedQuery ?? queries[0] ?? '',
+    };
+  });
 }
 
 function buildMimoPrompt(strictMode: boolean) {
@@ -166,13 +160,13 @@ function buildMimoPrompt(strictMode: boolean) {
     '{"productName":"full product name","unit":"unit","rawText":"visible visual cues"}',
     'Rules:',
     '1. productName must be a full Chinese product name or brand/category name. Do not return a single character, fragment, or uncertain word.',
-    '2. If the brand/category is clear, return the complete Chinese product name, for example 雀巢咖啡, 可口可乐, 康师傅冰红茶.',
+    '2. If the brand/category is clear, return the complete Chinese product name, for example 瑞幸咖啡, 可口可乐, 康师傅冰红茶.',
     '3. If uncertain, leave productName empty and put only visible visual cues into rawText.',
     '4. rawText must only contain directly visible visual cues, not OCR-style transcription.',
     strictMode
       ? '5. This is the second pass. Focus on the main product and return the most likely full product name.'
       : '5. Prefer the most likely full product name, but do not over-guess.',
-  ].join('\\n');
+  ].join('\n');
 }
 
 function parseMimoJson(content: string): VisualRecognitionResult | null {
@@ -326,7 +320,7 @@ export async function processImageInput(file: File): Promise<ImageProcessResult>
     };
   }
 
-  const queries = collectQueries(visualResult.productName, visualResult.rawText);
+  const queries = collectSearchTerms(visualResult.productName, visualResult.rawText);
   const candidates = await findCandidatesByQueries(queries);
   const inferredName = visualResult.productName || inferNameFromRawText(visualResult.rawText);
 

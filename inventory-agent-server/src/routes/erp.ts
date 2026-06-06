@@ -19,6 +19,14 @@ function isLoginOutError(error: any) {
   const message = [
     error?.response?.data?.data?.message,
     error?.response?.data?.message,
+    typeof error?.response?.data === 'string' ? error.response.data : '',
+    (() => {
+      try {
+        return JSON.stringify(error?.response?.data || '');
+      } catch {
+        return '';
+      }
+    })(),
     error?.message,
   ]
     .filter(Boolean)
@@ -44,7 +52,16 @@ async function findMaterialByBarcode(token: string, barcode: string) {
     },
   });
 
-  return response.data?.data?.rows?.[0] || response.data?.data?.list?.[0] || null;
+  const rows = response.data?.data?.rows || response.data?.data?.list || [];
+  if (!Array.isArray(rows)) {
+    return null;
+  }
+
+  return (
+    rows.find((item) => String(item?.mBarCode || item?.barCode || '').trim() === barcode) ||
+    rows.find((item) => String(item?.barCode || '').trim() === barcode) ||
+    null
+  );
 }
 
 async function enrichDepotRows(token: string, rows: ErpRow[]) {
@@ -69,6 +86,9 @@ async function enrichDepotRows(token: string, rows: ErpRow[]) {
             }
           }
         } catch (lookupError) {
+          if (isLoginOutError(lookupError)) {
+            throw lookupError;
+          }
           console.warn('[ERP Proxy] Material lookup skipped:', lookupError instanceof Error ? lookupError.message : lookupError);
         }
       }
@@ -222,15 +242,38 @@ router.post('/material/add', async (req, res) => {
 
 router.get('/material/list', async (req, res) => {
   try {
+    const rawQuery = { ...req.query } as Record<string, any>;
+    const nextQuery = { ...req.query } as Record<string, any>;
+
+    if (!nextQuery.search) {
+      const materialParam = String(nextQuery.keyword || nextQuery.materialParam || '').trim();
+      if (materialParam) {
+        nextQuery.search = JSON.stringify({
+          materialParam,
+        });
+        delete nextQuery.keyword;
+      }
+    }
+
+    console.log('[ERP Proxy] material/list query:', {
+      rawQuery,
+      normalizedSearch: nextQuery.search || '',
+    });
+
     const response = await withFreshErpToken((token) =>
       axios.get(`${ERP_BASE_URL}/material/list`, {
-        params: req.query,
+        params: nextQuery,
         headers: {
           'x-access-token': token,
           'Content-Type': 'application/json',
         },
       })
     );
+
+    const rows = response.data?.data?.rows || response.data?.data?.list || [];
+    console.log('[ERP Proxy] material/list result:', {
+      count: Array.isArray(rows) ? rows.length : 0,
+    });
 
     res.json(response.data);
   } catch (error: any) {
@@ -246,7 +289,7 @@ router.post('/depotHead/addDepotHead', async (req, res) => {
   try {
     const body = req.body || {};
 
-    const response = await withErpToken(async (token) => {
+    const response = await withFreshErpToken(async (token) => {
       const rows = Array.isArray(body.rows) ? body.rows : [];
       const enrichedRows = await enrichDepotRows(token, rows);
       const requestBody = {

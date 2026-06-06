@@ -5,6 +5,7 @@ const LLM_API_URL = import.meta.env.VITE_LLM_API_URL || '';
 const LLM_API_KEY = import.meta.env.VITE_LLM_API_KEY || '';
 const LLM_MODEL = import.meta.env.VITE_LLM_MODEL || 'gemini-2.0-flash';
 const LLM_MOCK = import.meta.env.VITE_LLM_MOCK === 'true';
+const LLM_TIMEOUT_MS = 4000;
 
 const openai = new OpenAI({
   baseURL: LLM_API_URL,
@@ -246,6 +247,113 @@ export function mergeSlots(
   return merged;
 }
 
+function parseChineseNumber(rawValue: string): number | null {
+  const value = rawValue.trim();
+  if (/^\d+$/.test(value)) {
+    return parseInt(value, 10);
+  }
+
+  const map: Record<string, number> = {
+    '一': 1,
+    '二': 2,
+    '两': 2,
+    '三': 3,
+    '四': 4,
+    '五': 5,
+    '六': 6,
+    '七': 7,
+    '八': 8,
+    '九': 9,
+    '十': 10,
+  };
+
+  if (value === '十') return 10;
+  if (value.startsWith('十') && value.length === 2) {
+    return 10 + (map[value[1]] || 0);
+  }
+  if (value.endsWith('十') && value.length === 2) {
+    return (map[value[0]] || 0) * 10;
+  }
+  if (value.length === 3 && value[1] === '十') {
+    return (map[value[0]] || 0) * 10 + (map[value[2]] || 0);
+  }
+
+  return map[value] ?? null;
+}
+
+function inferIntentFromText(text: string): IntentType {
+  if (/(新增商品|新建商品|创建商品|录入商品|新增物料|新建物料|创建物料|新增|新建|创建)/.test(text)) {
+    return 'new_product';
+  }
+  if (/(入库|补货|增加库存|库存加)/.test(text)) {
+    return 'stock_in';
+  }
+  if (/(出库|发货|减少库存|库存减|领用)/.test(text)) {
+    return 'stock_out';
+  }
+  return '';
+}
+
+function extractQuantityAndUnit(text: string): { quantity: number | null; unit: string } {
+  const match = text.match(/(\d+|[一二两三四五六七八九十]+)\s*(个|瓶|箱|包|台|件|只|条|盒|袋|桶|支|张|本|听|罐|套|双|卷|提)?/);
+  if (!match) {
+    return { quantity: null, unit: '' };
+  }
+
+  return {
+    quantity: parseChineseNumber(match[1]),
+    unit: match[2] || '',
+  };
+}
+
+function extractProductNameFromText(text: string, intent: IntentType): string {
+  let cleaned = text
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[，,。；;！!？?]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleaned) return '';
+
+  cleaned = cleaned
+    .replace(/^(请|帮我|麻烦|现在|直接|我要|我想|给我)\s*/g, '')
+    .replace(/^(新增商品|新建商品|创建商品|录入商品|新增物料|新建物料|创建物料|新增|新建|创建|入库|出库|补货|发货|增加库存|减少库存|库存加|库存减)\s*/g, '')
+    .replace(/^(把|将)\s*/g, '')
+    .replace(/^(\d+|[一二两三四五六七八九十]+)\s*(个|瓶|箱|包|台|件|只|条|盒|袋|桶|支|张|本|听|罐|套|双|卷|提)?\s*/g, '')
+    .replace(/^(商品|物料)\s*/g, '')
+    .replace(/\s*(入库|出库|新增商品|新建商品|创建商品|新增|新建|创建)\s*$/g, '')
+    .trim();
+
+  if (intent === 'new_product') {
+    cleaned = cleaned.replace(/^(一个|一件|一瓶|一箱|一包|一台|一条|一盒|一袋)\s*/g, '').trim();
+  }
+
+  return cleaned;
+}
+
+function fastParseTextCommand(userText: string, history: SlotData & { currentIntent?: IntentType }): IntentResult | null {
+  const intent = inferIntentFromText(userText) || history.currentIntent || '';
+  if (!intent) {
+    return null;
+  }
+
+  const { quantity, unit } = extractQuantityAndUnit(userText);
+  const productName = extractProductNameFromText(userText, intent);
+
+  const current: Partial<IntentResult> = {
+    intent,
+    productName: productName || undefined,
+    quantity,
+    unit: unit || history.unit || '个',
+    productCode: '',
+    rawText: userText,
+    source: { image: false, voice: false, text: true },
+    confidence: 0.86,
+  };
+
+  return mergeSlots(history, current, userText);
+}
+
 function parseGeminiResponse(text: string): Partial<IntentResult> {
   try {
     // 先尝试直接解析整个文本
@@ -325,6 +433,11 @@ function parseGeminiResponse(text: string): Partial<IntentResult> {
 }
 
 function fallbackParse(userText: string, history: SlotData & { currentIntent?: IntentType }): IntentResult {
+  const fastParsed = fastParseTextCommand(userText, history);
+  if (fastParsed) {
+    return fastParsed;
+  }
+
   const lowerText = userText.toLowerCase();
   let intent: IntentType = '';
 
@@ -384,6 +497,14 @@ export async function recognizeIntent(input: LLMInput): Promise<IntentResult> {
   const hasImage = !!(input.barcode || input.qrcode || input.ocrTexts.length > 0);
   const hasVoice = !!input.asrText;
   const hasText = !!input.userText;
+
+  if (hasText && !hasImage && !hasVoice) {
+    const fastParsed = fastParseTextCommand(userText, input.sessionState);
+    if (fastParsed) {
+      console.log('[LLM] Fast parsed text command:', fastParsed);
+      return fastParsed;
+    }
+  }
 
   if (!LLM_API_URL || LLM_MOCK) {
     console.log('[LLM] Running in mock mode');
@@ -466,12 +587,17 @@ export async function recognizeIntent(input: LLMInput): Promise<IntentResult> {
       messages.push({ role: 'user', content: userMessage });
     }
 
-    const response = await openai.chat.completions.create({
-      model: LLM_MODEL,
-      messages: messages,
-      temperature: 0.1,
-      max_tokens: 2000,
-    });
+    const response = await Promise.race([
+      openai.chat.completions.create({
+        model: LLM_MODEL,
+        messages: messages,
+        temperature: 0.1,
+        max_tokens: 2000,
+      }),
+      new Promise<never>((_, reject) =>
+        window.setTimeout(() => reject(new Error(`LLM request timeout after ${LLM_TIMEOUT_MS}ms`)), LLM_TIMEOUT_MS),
+      ),
+    ]);
 
     const geminiText = response.choices?.[0]?.message?.content || '';
     console.log('[LLM] Gemini response:', geminiText);

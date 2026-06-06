@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { queryProductByName, type ProductInfo } from '../services/material';
-import { collectSearchTerms, isChineseProductName, scoreProductMatch } from '../utils/productMatching';
+import {
+  collectSearchTerms,
+  isChineseProductName,
+  rankProductInfos,
+  scoreProductMatch,
+} from '../utils/productMatching';
 import type { ProductMatchCandidate } from '../services/imageProcess';
 
 interface CandidateSelectCardProps {
@@ -15,7 +20,9 @@ function dedupeProducts(items: ProductInfo[]) {
   const map = new Map<string, ProductInfo>();
   for (const item of items) {
     const key = item.id || item.barCode || item.name;
-    if (!map.has(key)) map.set(key, item);
+    if (!map.has(key)) {
+      map.set(key, item);
+    }
   }
   return Array.from(map.values());
 }
@@ -49,28 +56,40 @@ export function CandidateSelectCard({
         const terms = collectSearchTerms(query, visualName);
         const rows: ProductInfo[] = [];
 
+        console.log('[CandidateSelectCard] querying ERP terms:', {
+          query,
+          visualName,
+          terms,
+        });
+
         for (const term of terms) {
           const products = await queryProductByName(term);
           rows.push(...products);
         }
 
-        if (cancelled) return;
+        if (cancelled) {
+          return;
+        }
 
-        const ranked = dedupeProducts(rows)
-          .map((item) => ({
-            item,
-            score: scoreProductMatch(query, item.name, visualName),
-          }))
-          .filter((entry) => entry.score > 0)
-          .sort((a, b) => b.score - a.score)
-          .slice(0, 5)
-          .map((entry) => entry.item);
+        const ranked = rankProductInfos(query, dedupeProducts(rows), visualName).slice(0, 5);
+        console.log('[CandidateSelectCard] ERP recommendation hits:', {
+          query,
+          visualName,
+          terms,
+          resultCount: ranked.length,
+          names: ranked.map((item) => item.name),
+        });
 
         setErpCandidates(ranked);
-      } catch {
-        if (!cancelled) setErpCandidates([]);
+      } catch (error) {
+        console.warn('[CandidateSelectCard] ERP recommendation failed:', error);
+        if (!cancelled) {
+          setErpCandidates([]);
+        }
       } finally {
-        if (!cancelled) setLoadingErp(false);
+        if (!cancelled) {
+          setLoadingErp(false);
+        }
       }
     }, 200);
 
@@ -119,7 +138,7 @@ export function CandidateSelectCard({
           />
         </div>
         <div className="text-[11px] text-[#8C8C8C] pl-16">
-          你可以直接修改这里的名称，下面的推荐会同步刷新。
+          你可以直接修改这里的名称，下面的 ERP 推荐会同步刷新。
         </div>
         <div className="text-[11px] text-[#D48806] pl-16">
           商品名请使用中文，可保留品牌英文，但必须包含中文。
@@ -128,7 +147,7 @@ export function CandidateSelectCard({
         <div className="rounded-xl border border-dashed border-[#D9E8FF] bg-[#F5FAFF] px-3 py-3">
           <div className="flex items-center justify-between mb-2">
             <div className="text-xs font-medium text-[#1890FF]">视觉候选</div>
-            <div className="text-[11px] text-[#8C8C8C]">从图像识别里挑一个，或继续改名</div>
+            <div className="text-[11px] text-[#8C8C8C]">从图片识别结果中挑一个，或继续修改名称</div>
           </div>
           <div className="space-y-2">
             {rankedVisualCandidates.map(({ candidate, score }) => (
@@ -179,12 +198,14 @@ export function CandidateSelectCard({
                     <div className="text-sm font-medium text-[#262626] truncate">{candidate.name}</div>
                     <div className="text-xs text-[#8C8C8C] truncate">条码：{candidate.barCode || '-'}</div>
                   </div>
-                  <div className="text-[11px] text-[#1890FF] shrink-0">选用</div>
+                  <div className="text-[11px] text-[#1890FF] shrink-0">
+                    {(candidate.stock || 0) > 0 ? `库存 ${candidate.stock}` : '选用'}
+                  </div>
                 </div>
               </button>
             ))}
             {!loadingErp && erpCandidates.length === 0 && (
-              <div className="text-xs text-[#8C8C8C]">没有更接近的 ERP 商品，你可以继续修改商品名。</div>
+              <div className="text-xs text-[#8C8C8C]">当前没有更接近的 ERP 推荐，你可以继续修改商品名。</div>
             )}
           </div>
         </div>

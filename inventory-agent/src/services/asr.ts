@@ -16,21 +16,20 @@ interface AsrResponse {
 export async function speechToText(audioBlob: Blob): Promise<string> {
   if (ASR_MOCK) {
     console.log('[ASR] Running in mock mode');
-    await new Promise(resolve => setTimeout(resolve, 1000));
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     const mockTexts = [
       '入库5瓶农夫山泉',
       '新增商品农夫山泉',
       '出库3个测试商品',
       '库存加10',
-      '库存减5',
+      '库存减2',
     ];
     return mockTexts[Math.floor(Math.random() * mockTexts.length)];
   }
 
   try {
     const formData = new FormData();
-    const fileName = 'audio.webm';
-    formData.append('audio', audioBlob, fileName);
+    formData.append('audio', audioBlob, 'audio.webm');
     formData.append('format', 'webm');
 
     const response = await axios.post<AsrResponse>(ASR_API_URL, formData, {
@@ -38,13 +37,13 @@ export async function speechToText(audioBlob: Blob): Promise<string> {
       timeout: 30000,
     });
 
-    if (response.data.success) {
-      console.log('[ASR] Recognition success:', response.data.text || '(无识别结果)');
-      return response.data.text;
+    if (!response.data.success) {
+      console.warn('[ASR] Recognition failed:', response.data.message);
+      throw new Error(response.data.message || '语音识别失败');
     }
 
-    console.warn('[ASR] Recognition failed:', response.data.message);
-    throw new Error(response.data.message || '语音识别失败');
+    console.log('[ASR] Recognition success:', response.data.text || '(无识别结果)');
+    return response.data.text;
   } catch (error: any) {
     console.error('[ASR] Error:', error.message);
     throw new Error(error.message || '语音识别失败');

@@ -1,5 +1,7 @@
-import { useRef, useState } from 'react';
+﻿import { useRef, useState } from 'react';
 import { recognizeIntent } from '../services/llm';
+import { useEffect } from 'react';
+import { speechToText } from '../services/asr';
 import { createMaterial, submitStockInOut } from '../services/erp';
 import {
   processImageInput,
@@ -9,12 +11,19 @@ import { queryProductByName } from '../services/material';
 import { ChatPanel } from '../components/ChatPanel';
 import { CandidateSelectCard } from '../components/CandidateSelectCard';
 import { ProductConfirmCard } from '../components/ProductConfirmCard';
+import { QueuePanel } from '../components/QueuePanel';
 import { Toast, useToast } from '../components/Toast';
 import type { ChatMessage, IntentType, ProcessStatus, SlotData } from '../types';
 import { checkMissingSlots, mergeSlots } from '../utils/slotMerge';
 import { isChineseProductName } from '../utils/productMatching';
 
 type ImageFlowStep = 'analyzing' | 'barcode_confirm' | 'candidate_select' | 'name_confirm' | null;
+
+interface UploadQueueItem {
+  id: string;
+  file: File;
+  preview: string;
+}
 
 const DEFAULT_UNIT = '个';
 
@@ -64,6 +73,145 @@ function normalizeProductName(name: string): string {
   return name.trim().replace(/\s+/g, ' ');
 }
 
+const TEXT_COMMAND_KEYWORDS = [
+  '新增商品',
+  '新建商品',
+  '创建商品',
+  '新增物料',
+  '新建物料',
+  '创建物料',
+  '新增',
+  '新建',
+  '创建',
+  '入库',
+  '出库',
+];
+
+const TEXT_COMMAND_PATTERN = new RegExp(
+  `(${TEXT_COMMAND_KEYWORDS.sort((left, right) => right.length - left.length).join('|')})`,
+  'g',
+);
+
+function cleanTextCommand(text: string): string {
+  return text
+    .trim()
+    .replace(/^[,，.。;；、\s]+/, '')
+    .replace(/[,，.。;；、\s]+$/, '')
+    .trim();
+}
+
+function getIntentLabel(intent: IntentType): string {
+  if (intent === 'new_product') return '新增商品';
+  if (intent === 'stock_in') return '入库';
+  if (intent === 'stock_out') return '出库';
+  return '';
+}
+
+function splitTextCommands(text: string): string[] {
+  const normalized = text
+    .replace(/\r\n/g, '\n')
+    .replace(/[；;]/g, '\n')
+    .trim();
+
+  if (!normalized) return [];
+
+  const explicitLines = normalized
+    .split('\n')
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  if (explicitLines.length > 1) {
+    return explicitLines.flatMap((item) => splitTextCommands(item));
+  }
+
+  const matches = [...normalized.matchAll(TEXT_COMMAND_PATTERN)];
+  if (matches.length <= 1) {
+    return [cleanTextCommand(normalized)];
+  }
+
+  return matches
+    .map((match, index) => {
+      const start = match.index ?? 0;
+      const end = index + 1 < matches.length ? (matches[index + 1].index ?? normalized.length) : normalized.length;
+      return cleanTextCommand(normalized.slice(start, end));
+    })
+    .filter(Boolean);
+}
+
+const SHORTCUT_MULTI_SPLIT_PATTERN = /[\n,，、]+/;
+const SHORTCUT_QUANTITY_SEGMENT_PATTERN = /(?=(?:\d+|[一二两三四五六七八九十]+)\s*(?:个|瓶|箱|包|台|件|只|条|盒|袋|桶|支|张|本|听|罐|套|双|卷|提))/g;
+
+function splitShortcutItems(text: string): string[] {
+  const normalized = text
+    .replace(/\r\n/g, '\n')
+    .replace(/[；;]/g, '\n')
+    .replace(/\s+(和|及|与|跟)\s+/g, '\n')
+    .trim();
+
+  if (!normalized) {
+    return [];
+  }
+
+  const explicitItems = normalized
+    .split(SHORTCUT_MULTI_SPLIT_PATTERN)
+    .map((item) => cleanTextCommand(item))
+    .filter(Boolean);
+
+  if (explicitItems.length > 1) {
+    return explicitItems;
+  }
+
+  const quantitySegments = normalized
+    .split(SHORTCUT_QUANTITY_SEGMENT_PATTERN)
+    .map((item) => cleanTextCommand(item))
+    .filter(Boolean);
+
+  if (quantitySegments.length > 1) {
+    return quantitySegments;
+  }
+
+  const whitespaceSegments = normalized
+    .split(/\s+/)
+    .map((item) => cleanTextCommand(item))
+    .filter(Boolean);
+
+  if (whitespaceSegments.length > 1) {
+    return whitespaceSegments;
+  }
+
+  return [cleanTextCommand(normalized)];
+}
+
+function splitShortcutModeCommands(text: string, intent: IntentType): string[] {
+  const intentLabel = getIntentLabel(intent);
+  if (!intentLabel) {
+    return [];
+  }
+
+  const normalized = text
+    .replace(/\r\n/g, '\n')
+    .replace(/[；;]/g, '\n')
+    .trim();
+
+  if (!normalized) {
+    return [];
+  }
+
+  const explicitCommands = splitTextCommands(normalized);
+  if (explicitCommands.length > 1) {
+    return explicitCommands;
+  }
+
+  if (TEXT_COMMAND_PATTERN.test(normalized)) {
+    TEXT_COMMAND_PATTERN.lastIndex = 0;
+    return explicitCommands;
+  }
+  TEXT_COMMAND_PATTERN.lastIndex = 0;
+
+  return splitShortcutItems(normalized)
+    .map((item) => `${intentLabel} ${item}`.trim());
+}
+
 async function findExactProductByName(name: string) {
   const normalized = normalizeProductName(name);
   const products = await queryProductByName(normalized);
@@ -88,10 +236,29 @@ export default function HomePage() {
   const [status, setStatus] = useState<ProcessStatus>('idle');
   const [imagePreview, setImagePreview] = useState('');
   const [imageFile, setImageFile] = useState<File | null>(null);
+  const [currentImageItem, setCurrentImageItem] = useState<UploadQueueItem | null>(null);
+  const [imageQueue, setImageQueue] = useState<UploadQueueItem[]>([]);
+  const [isQueueExpanded, setIsQueueExpanded] = useState(true);
   const [manualText, setManualText] = useState('');
+  const [textQueue, setTextQueue] = useState<string[]>([]);
+  const [isVoiceRecording, setIsVoiceRecording] = useState(false);
+  const [isVoiceTranscribing, setIsVoiceTranscribing] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaChunksRef = useRef<Blob[]>([]);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const latestSlotsRef = useRef<SlotData>({ ...EMPTY_SLOTS });
+  const latestIntentRef = useRef<IntentType>('');
   const { toast, showToast, hideToast } = useToast();
+
+  useEffect(() => {
+    latestSlotsRef.current = slots;
+  }, [slots]);
+
+  useEffect(() => {
+    latestIntentRef.current = currentIntent;
+  }, [currentIntent]);
 
   const addMessage = (role: ChatMessage['role'], content: string, imageUrl?: string) => {
     setMessages((prev) => [
@@ -120,6 +287,12 @@ export default function HomePage() {
     ]);
   };
 
+  const clearCurrentImageSelection = () => {
+    setImagePreview('');
+    setImageFile(null);
+    setCurrentImageItem(null);
+  };
+
   const resetImageState = () => {
     setImageProcessStep(null);
     setPendingProductName('');
@@ -131,6 +304,8 @@ export default function HomePage() {
   };
 
   const resetWorkflowState = () => {
+    latestIntentRef.current = '';
+    latestSlotsRef.current = { ...EMPTY_SLOTS };
     setCurrentIntent('');
     setSlots({ ...EMPTY_SLOTS });
     setMissingSlots([]);
@@ -138,16 +313,31 @@ export default function HomePage() {
     setFollowUpQuestion('');
     resetImageState();
     setStatus('idle');
-    setImagePreview('');
-    setImageFile(null);
+    clearCurrentImageSelection();
     setManualText('');
   };
 
   const resetAll = () => {
     setMessages(createWelcomeMessages());
     resetWorkflowState();
+    setImageQueue([]);
+    setTextQueue([]);
     showToast('已清空当前会话', 'info');
   };
+
+  const stopVoiceStream = () => {
+    mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+    mediaStreamRef.current = null;
+  };
+
+  useEffect(() => {
+    return () => {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+      stopVoiceStream();
+    };
+  }, []);
 
   const setFollowUp = (
     nextSlots: SlotData,
@@ -257,8 +447,13 @@ export default function HomePage() {
     }
   };
 
-  const processTextOnlyInput = async (text: string) => {
+  const processTextOnlyInput = async (
+    text: string,
+    sessionOverride?: { slots: SlotData; currentIntent: IntentType },
+  ) => {
     setStatus('intent_recognizing');
+    const activeSlots = sessionOverride?.slots ?? latestSlotsRef.current;
+    const activeIntent = sessionOverride?.currentIntent ?? latestIntentRef.current;
     try {
       const intentResult = await recognizeIntent({
         userText: text,
@@ -267,8 +462,8 @@ export default function HomePage() {
         qrcode: '',
         ocrTexts: [],
         sessionState: {
-          ...slots,
-          currentIntent,
+          ...activeSlots,
+          currentIntent: activeIntent,
         },
       });
 
@@ -277,7 +472,7 @@ export default function HomePage() {
         return;
       }
 
-      const mergedSlots = mergeSlots(slots, {
+      const mergedSlots = mergeSlots(activeSlots, {
         productCode: intentResult.productCode,
         productName: intentResult.productName,
         quantity: intentResult.quantity ?? undefined,
@@ -288,11 +483,13 @@ export default function HomePage() {
         warehouseName: intentResult.warehouseName,
       });
 
+      const nextIntent: IntentType = intentResult.intent || activeIntent || 'stock_in';
+
       if (intentResult.productName && !isChineseProductName(intentResult.productName)) {
         setPendingProductName(intentResult.productName);
         setPendingCandidates([]);
         setSlots(mergedSlots);
-        setCurrentIntent(intentResult.intent);
+        setCurrentIntent(nextIntent);
         setImageProcessStep('name_confirm');
         setStatus('idle');
         addMessage(
@@ -302,7 +499,23 @@ export default function HomePage() {
         return;
       }
 
-      const nextIntent: IntentType = intentResult.intent || currentIntent || 'stock_in';
+      if (intentResult.productName && !intentResult.productCode) {
+        setPendingProductName(intentResult.productName);
+        setPendingProductCode('');
+        setPendingCandidates([]);
+        setSlots(mergedSlots);
+        setCurrentIntent(nextIntent);
+        setImageProcessStep('name_confirm');
+        setStatus('idle');
+        addMessage(
+          'assistant',
+          nextIntent === 'stock_out'
+            ? `已提取到商品名：${intentResult.productName}\n\n请先确认最终出库商品名称，下面会推荐可出库的 ERP 商品。`
+            : `已提取到商品名：${intentResult.productName}\n\n请先确认最终商品名称，下面会提供 ERP 推荐。`,
+        );
+        return;
+      }
+
       const missing = checkMissingSlots(nextIntent, mergedSlots);
 
       setCurrentIntent(nextIntent);
@@ -396,6 +609,17 @@ export default function HomePage() {
           setFollowUp(nextSlots, ['quantity'], 'input_quantity', nextIntent);
           addMessage('assistant', '已在 ERP 中找到商品：' + existingProduct.name + '，请输入数量。');
         }
+        return;
+      }
+
+      if (nextIntent === 'stock_out') {
+        setStatus('idle');
+        setImageProcessStep('name_confirm');
+        setPendingProductName(trimmedName);
+        setPendingProductCode('');
+        setPendingCandidates([]);
+        addMessage('assistant', `未找到可直接出库的同名商品，请从 ERP 推荐中选择相似商品，或取消本次出库。`);
+        showToast('未找到同名可出库商品，请从推荐中选择或取消。', 'warning');
         return;
       }
 
@@ -597,6 +821,7 @@ export default function HomePage() {
           addMessage('assistant', `新建商品成功：${productName}`);
           showToast('新建商品成功', 'success');
           resetWorkflowState();
+          continueNextQueuedTextCommand();
         } else {
           addMessage('assistant', `新建商品失败：${result.message || '未知错误'}`);
           showToast(result.message || '新建商品失败', 'error');
@@ -617,6 +842,7 @@ export default function HomePage() {
         addMessage('assistant', `${actionLabel}成功：${productName}，数量 ${quantity}${unit}`);
         showToast(`${actionLabel}成功`, 'success');
         resetWorkflowState();
+        continueNextQueuedTextCommand();
         return;
       }
 
@@ -670,18 +896,168 @@ export default function HomePage() {
     addMessage('assistant', `已切换到${intent === 'new_product' ? '新增商品' : intent === 'stock_in' ? '入库' : '出库'}模式。`);
   };
 
-  const handleFileSelected = async (file: File) => {
-    const preview = await readFileAsDataUrl(file);
-    setImagePreview(preview);
-    setImageFile(file);
-    addMessage('user', '已上传商品图片', preview);
-    await handleImageProcess(file, manualText.trim());
+  const processQueuedImage = async (item: UploadQueueItem) => {
+    setCurrentImageItem(item);
+    setImagePreview(item.preview);
+    setImageFile(item.file);
+    addMessage('user', `已上传商品图片：${item.file.name}`, item.preview);
+    await handleImageProcess(item.file, manualText.trim());
     setManualText('');
   };
 
+  const enqueueImageFiles = async (files: File[]) => {
+    const imageFiles = files.filter((file) => file.type.startsWith('image/'));
+    if (imageFiles.length === 0) {
+      showToast('请选择图片文件。', 'warning');
+      return;
+    }
+
+    const items = await Promise.all(
+      imageFiles.map(async (file, index) => ({
+        id: `${Date.now()}-${index}-${file.name}`,
+        file,
+        preview: await readFileAsDataUrl(file),
+      })),
+    );
+
+    setImageQueue((prev) => [...prev, ...items]);
+
+    if (items.length > 1) {
+      addMessage('assistant', `已接收 ${items.length} 张图片，系统会按顺序逐张确认录入。`);
+      showToast(`已加入 ${items.length} 张图片，将逐张处理`, 'info');
+    }
+  };
+
+  const moveQueuedImage = (draggedId: string, targetId: string) => {
+    if (!draggedId || draggedId === targetId) {
+      return;
+    }
+
+    setImageQueue((prev) => {
+      const fromIndex = prev.findIndex((item) => item.id === draggedId);
+      const toIndex = prev.findIndex((item) => item.id === targetId);
+      if (fromIndex === -1 || toIndex === -1) {
+        return prev;
+      }
+
+      const next = [...prev];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      return next;
+    });
+  };
+
+  const removeItemFromQueue = (id: string) => {
+    setImageQueue((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  useEffect(() => {
+    if (
+      status !== 'idle' ||
+      imageFile ||
+      needFollowUp ||
+      imageProcessStep !== null ||
+      imageQueue.length === 0
+    ) {
+      return;
+    }
+
+    const [nextItem, ...rest] = imageQueue;
+    setImageQueue(rest);
+    void processQueuedImage(nextItem);
+  }, [status, imageFile, needFollowUp, imageProcessStep, imageQueue]);
+
+  const continueNextQueuedTextCommand = (overrideQueue?: string[]) => {
+    const queue = overrideQueue ?? textQueue;
+    if (queue.length === 0) {
+      return;
+    }
+
+    const [nextCommand, ...rest] = queue;
+    setTextQueue(rest);
+
+    window.setTimeout(() => {
+      addMessage('assistant', `继续处理下一条文字操作：${nextCommand}`);
+      addMessage('user', nextCommand);
+      void processTextOnlyInput(nextCommand, {
+        slots: { ...EMPTY_SLOTS },
+        currentIntent: '',
+      });
+    }, 0);
+  };
+
+  const handleStartVoiceInput = async () => {
+    if (isVoiceRecording || isVoiceTranscribing) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      showToast('当前浏览器不支持语音输入。', 'error');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : 'audio/webm';
+      const recorder = new MediaRecorder(stream, { mimeType });
+
+      mediaChunksRef.current = [];
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          mediaChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const audioBlob = new Blob(mediaChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        mediaChunksRef.current = [];
+        stopVoiceStream();
+        setIsVoiceRecording(false);
+
+        if (audioBlob.size === 0) {
+          return;
+        }
+
+        try {
+          setIsVoiceTranscribing(true);
+          const text = (await speechToText(audioBlob)).trim();
+          if (text) {
+            setManualText((prev) => [prev.trim(), text].filter(Boolean).join(prev.trim() ? ' ' : ''));
+            showToast('语音已转成文字，可继续编辑后提交。', 'success');
+          } else {
+            showToast('未识别到语音内容，请重试。', 'warning');
+          }
+        } catch (error: any) {
+          showToast(error.message || '语音识别失败，请重试。', 'error');
+        } finally {
+          setIsVoiceTranscribing(false);
+          mediaRecorderRef.current = null;
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsVoiceRecording(true);
+      showToast('开始录音，再点一次结束录音。', 'info');
+    } catch (error: any) {
+      stopVoiceStream();
+      setIsVoiceRecording(false);
+      showToast(error.message || '无法启动录音，请检查麦克风权限。', 'error');
+    }
+  };
+
+  const handleStopVoiceInput = () => {
+    if (!mediaRecorderRef.current || mediaRecorderRef.current.state === 'inactive') {
+      return;
+    }
+    mediaRecorderRef.current.stop();
+  };
+
   const handleManualSubmit = async () => {
+    if (isVoiceRecording || isVoiceTranscribing) return;
     const text = manualText.trim();
-    if (!text && !imageFile) {
+    if (!text && !imageFile && imageQueue.length === 0) {
       showToast('请先输入内容，或者上传商品图片。', 'warning');
       return;
     }
@@ -715,25 +1091,38 @@ export default function HomePage() {
     }
 
     if (text) {
-      addMessage('user', text);
-      await processTextOnlyInput(text);
+      const commands = currentIntent
+        ? splitShortcutModeCommands(text, currentIntent)
+        : splitTextCommands(text);
+      if (commands.length > 1) {
+        const [firstCommand, ...restCommands] = commands;
+        setTextQueue(restCommands);
+        addMessage('assistant', `已接收 ${commands.length} 条文字操作，系统会按顺序逐条确认录入。`);
+        addMessage('user', firstCommand);
+        await processTextOnlyInput(firstCommand);
+      } else {
+        addMessage('user', text);
+        await processTextOnlyInput(text);
+      }
       setManualText('');
     }
   };
 
   const handleDrop = async (event: React.DragEvent<HTMLDivElement>) => {
     event.preventDefault();
-    const file = event.dataTransfer.files?.[0];
-    if (file && file.type.startsWith('image/')) {
-      await handleFileSelected(file);
+    const files = Array.from(event.dataTransfer.files || []);
+    if (files.length > 0) {
+      await enqueueImageFiles(files);
     }
   };
 
   const isThinking = status === 'image_recognizing' || status === 'intent_recognizing';
   const showConfirm = messages.some((message) => message.role === 'confirm') || missingSlots.length > 0;
+  const queuedCount = imageQueue.length + (imageFile ? 1 : 0);
+  const queueItemsForDisplay = currentImageItem ? [currentImageItem, ...imageQueue] : imageQueue;
 
   return (
-    <div className="min-h-screen bg-[#F5F7FB] text-[#1F2937] flex flex-col">
+    <div className="h-screen overflow-hidden bg-[#F5F7FB] text-[#1F2937] flex flex-col">
       <header className="h-14 bg-gradient-to-r from-[#0052D9] to-[#1890FF] text-white px-4 flex items-center justify-between flex-shrink-0">
         <h1 className="text-lg font-semibold">智能库存助手</h1>
         <button
@@ -744,8 +1133,8 @@ export default function HomePage() {
         </button>
       </header>
 
-      <main className="flex-1 p-4 md:p-5 flex flex-col xl:flex-row gap-4 overflow-hidden">
-        <section className="flex-1 min-w-0 flex flex-col gap-4 overflow-hidden">
+      <main className="flex-1 min-h-0 p-4 md:p-5 flex flex-col xl:flex-row gap-4 overflow-hidden">
+        <section className="flex-1 min-w-0 min-h-0 flex flex-col gap-4 overflow-y-auto pr-1">
           <div className="flex-1 min-h-[420px] rounded-2xl border border-[#E5E7EB] bg-white shadow-sm overflow-hidden">
             <ChatPanel
               messages={messages}
@@ -787,7 +1176,8 @@ export default function HomePage() {
               <ProductConfirmCard
                 productName={pendingProductName}
                 productCode={pendingProductCode}
-                source="image"
+                source={imageFile ? 'image' : 'text'}
+                intent={currentIntent}
                 onConfirm={handleProductNameConfirm}
                 onCancel={() => {
                   resetImageState();
@@ -798,7 +1188,7 @@ export default function HomePage() {
           )}
         </section>
 
-        <aside className="w-full xl:w-[320px] flex-shrink-0 flex flex-col gap-4 overflow-hidden">
+        <aside className="w-full xl:w-[320px] xl:self-start xl:sticky xl:top-0 xl:max-h-[calc(100vh-104px)] flex-shrink-0 flex flex-col gap-4 overflow-y-auto pr-1">
           <div
             className="rounded-2xl border border-dashed border-[#9EC5FF] bg-white p-4 shadow-sm"
             onDragOver={(event) => event.preventDefault()}
@@ -821,11 +1211,12 @@ export default function HomePage() {
               ref={fileInputRef}
               type="file"
               accept="image/*"
+              multiple
               className="hidden"
               onChange={async (event) => {
-                const file = event.target.files?.[0];
-                if (file) {
-                  await handleFileSelected(file);
+                const files = Array.from(event.target.files || []);
+                if (files.length > 0) {
+                  await enqueueImageFiles(files);
                 }
                 event.target.value = '';
               }}
@@ -844,18 +1235,17 @@ export default function HomePage() {
                       {imageFile?.name || '已选择图片'}
                     </div>
                     <div className="text-xs text-[#64748B] mt-1">
-                      识别完成后，可直接在候选框里修改商品名。
+                      当前图片识别结束后，会自动继续处理后续队列。
                     </div>
                     <button
                       type="button"
                       onClick={() => {
-                        setImageFile(null);
-                        setImagePreview('');
+                        clearCurrentImageSelection();
                         resetImageState();
                       }}
                       className="mt-3 px-3 py-1.5 rounded-lg border border-[#E5E7EB] text-sm text-[#475569] hover:bg-white transition-colors"
                     >
-                      移除图片
+                      移除当前图片
                     </button>
                   </div>
                 </div>
@@ -865,11 +1255,28 @@ export default function HomePage() {
                 </div>
               )}
             </div>
+
+            {queuedCount > 1 && (
+              <div className="mt-3">
+                <QueuePanel
+                  items={queueItemsForDisplay}
+                  currentItemId={currentImageItem?.id}
+                  isExpanded={isQueueExpanded}
+                  onToggle={() => setIsQueueExpanded(!isQueueExpanded)}
+                  onReorder={moveQueuedImage}
+                  onRemove={removeItemFromQueue}
+                />
+              </div>
+            )}
           </div>
 
-          <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 shadow-sm">
-            <div className="text-sm font-medium text-[#0F172A] mb-3">快捷操作</div>
-            <div className="flex flex-wrap gap-2 mb-4">
+          <div className="rounded-3xl border border-[#E5E7EB] bg-white p-4 shadow-sm">
+            <div className="mb-4">
+              <div className="text-sm font-semibold text-[#0F172A]">快捷操作</div>
+              <div className="mt-1 text-xs text-[#64748B]">先选择业务类型，再补充商品与数量。</div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 mb-4">
               {[
                 { label: '新增商品', intent: 'new_product' as IntentType },
                 { label: '入库', intent: 'stock_in' as IntentType },
@@ -878,34 +1285,75 @@ export default function HomePage() {
                 <button
                   key={item.label}
                   onClick={() => handleModeShortcut(item.intent)}
-                  className="px-4 py-2 rounded-full border border-[#E5E7EB] text-sm text-[#334155] hover:border-[#1890FF] hover:text-[#1890FF] hover:bg-[#F8FBFF] transition-colors"
+                  className="min-h-[42px] rounded-2xl border border-[#DCE7F7] bg-[#F8FBFF] text-sm font-medium text-[#334155] transition-all hover:border-[#1890FF] hover:text-[#1890FF]"
                 >
                   {item.label}
                 </button>
               ))}
             </div>
 
-            <label className="block text-xs text-[#64748B] mb-2">输入商品名、数量或操作指令</label>
-            <div className="flex gap-2">
-              <input
-                type="text"
+            <div className="rounded-2xl border border-[#E8EEF7] bg-[linear-gradient(180deg,#FCFDFF_0%,#F7FAFF_100%)] p-3.5">
+              <div className="flex items-center justify-between gap-3">
+                <label className="text-xs font-medium text-[#475569]">输入商品名、数量或操作指令</label>
+                <span className="text-[11px] text-[#94A3B8]">支持语音输入</span>
+              </div>
+
+              <textarea
                 value={manualText}
                 onChange={(event) => setManualText(event.target.value)}
-                placeholder="例如：入库 5 瓶 可口可乐"
-                className="flex-1 rounded-xl border border-[#E5E7EB] px-3 py-2.5 text-sm outline-none focus:border-[#1890FF]"
+                placeholder={
+                  currentIntent
+                    ? `例如：${currentIntent === 'new_product' ? '可口可乐，雪碧' : '5个可口可乐，3瓶雪碧'}`
+                    : '例如：入库 5 个可口可乐'
+                }
+                rows={3}
+                className="mt-2 w-full resize-none rounded-2xl border border-[#DCE7F7] bg-white px-4 py-3 text-sm text-[#0F172A] outline-none transition-all focus:border-[#1890FF] focus:shadow-[0_0_0_4px_rgba(24,144,255,0.10)]"
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
+                  if (event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault();
                     void handleManualSubmit();
                   }
                 }}
               />
-              <button
-                onClick={() => void handleManualSubmit()}
-                disabled={status === 'submitting'}
-                className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#1890FF] to-[#0052D9] text-white text-sm font-medium hover:shadow-md transition-all disabled:opacity-50"
-              >
-                提交
-              </button>
+
+              <div className="mt-3 flex items-center justify-between gap-3">
+                <div className="text-xs text-[#94A3B8]">
+                  {isVoiceRecording
+                    ? '正在录音，请说出商品和操作。'
+                    : isVoiceTranscribing
+                      ? '正在调用火山引擎语音识别，请稍候。'
+                      : currentIntent
+                        ? `当前是${getIntentLabel(currentIntent)}模式，支持用逗号或换行一次输入多个商品。`
+                        : '支持直接输入或语音输入，例如“入库 5 个可口可乐”。'}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isVoiceRecording) {
+                        handleStopVoiceInput();
+                      } else {
+                        void handleStartVoiceInput();
+                      }
+                    }}
+                    disabled={isVoiceTranscribing || status === 'submitting'}
+                    className={`min-w-[92px] rounded-2xl border px-4 py-2.5 text-sm font-medium transition-all ${
+                      isVoiceRecording
+                        ? 'border-[#FCA5A5] bg-[#FEF2F2] text-[#DC2626]'
+                        : 'border-[#BFDBFE] bg-[#EFF6FF] text-[#2563EB] hover:border-[#93C5FD] hover:bg-[#DBEAFE]'
+                    } disabled:opacity-50`}
+                  >
+                    {isVoiceTranscribing ? '识别中' : isVoiceRecording ? '结束录音' : '语音输入'}
+                  </button>
+                  <button
+                    onClick={() => void handleManualSubmit()}
+                    disabled={status === 'submitting' || isVoiceRecording || isVoiceTranscribing}
+                    className="min-w-[88px] rounded-2xl bg-gradient-to-r from-[#1890FF] to-[#0052D9] px-4 py-2.5 text-sm font-medium text-white shadow-[0_12px_24px_rgba(0,82,217,0.18)] transition-all hover:shadow-[0_14px_28px_rgba(0,82,217,0.22)] disabled:opacity-50"
+                  >
+                    提交
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </aside>
